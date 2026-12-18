@@ -122,3 +122,60 @@ def test_admin_send_endpoint_checks_guild_and_channel_before_discord_effect():
     success = asyncio.run(api._handle_web_message_send(req))
     assert success.status == 200
     assert json.loads(success.text)["messageId"] == "888"
+
+
+def orphan_thread():
+    """Thread whose parent channel is not cached: discord.py raises on permissions_for."""
+    thread = Mock(spec=discord.Thread)
+    thread.id = 999
+    thread.name = "thread-orfa"
+    thread.locked = False
+    thread.archived = False
+    thread.permissions_for.side_effect = discord.ClientException("Parent channel not found")
+    return thread
+
+
+def test_orphan_thread_is_not_writable_instead_of_raising():
+    guild, _ = fake_guild()
+    assert is_writable_channel(guild, orphan_thread()) is False
+
+
+def test_message_targets_skip_orphan_threads_and_keep_other_channels():
+    guild, _ = fake_guild()
+    guild.threads = [orphan_thread()]
+    bot = SimpleNamespace(guilds=[guild])
+    assert writable_destinations(bot) == [{
+        "guildId": "555", "guildName": "Comunidade",
+        "channels": [{"channelId": "777", "name": "anuncios", "kind": "text"}],
+    }]
+
+
+def test_message_targets_isolate_a_failing_guild(caplog):
+    healthy, _ = fake_guild()
+    class BrokenGuild:
+        id = 556
+        name = "Quebrado"
+        me = SimpleNamespace(id=13)
+        threads = []
+
+        @property
+        def text_channels(self):
+            raise RuntimeError("cache")
+
+    broken = BrokenGuild()
+    bot = SimpleNamespace(guilds=[broken, healthy])
+    with caplog.at_level("ERROR"):
+        result = writable_destinations(bot)
+    assert [g["guildId"] for g in result] == ["555"]
+    assert "556" in caplog.text
+
+
+def test_send_to_orphan_thread_is_rejected_before_discord_effect():
+    guild, _ = fake_guild()
+    thread = orphan_thread()
+    thread.send = AsyncMock()
+    guild.get_channel_or_thread = lambda cid: thread if cid == 999 else None
+    bot = SimpleNamespace(get_guild=lambda gid: guild if gid == 555 else None)
+    with pytest.raises(LookupError):
+        asyncio.run(send_message(bot, 555, {"channelId": "999", "content": "oi"}))
+    thread.send.assert_not_awaited()

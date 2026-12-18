@@ -117,7 +117,12 @@ def is_writable_channel(guild: discord.Guild, channel) -> bool:
     me = getattr(guild, "me", None)
     if me is None:
         return False
-    permissions = channel.permissions_for(me)
+    try:
+        permissions = channel.permissions_for(me)
+    except discord.ClientException:
+        # discord.py raises for a thread whose parent channel is not cached.
+        # Its permissions cannot be resolved, so it is never a safe target.
+        return False
     return bool(
         permissions.view_channel
         and (permissions.send_messages_in_threads if isinstance(channel, discord.Thread)
@@ -130,12 +135,17 @@ def is_writable_channel(guild: discord.Guild, channel) -> bool:
 def writable_destinations(bot: discord.Client) -> list[dict]:
     guilds = []
     for guild in bot.guilds:
-        channels = [*guild.text_channels, *guild.threads]
-        allowed = [
-            {"channelId": str(ch.id), "name": ch.name,
-             "kind": "thread" if isinstance(ch, discord.Thread) else "text"}
-            for ch in channels if is_writable_channel(guild, ch)
-        ]
+        try:
+            channels = [*guild.text_channels, *guild.threads]
+            allowed = [
+                {"channelId": str(ch.id), "name": ch.name,
+                 "kind": "thread" if isinstance(ch, discord.Thread) else "text"}
+                for ch in channels if is_writable_channel(guild, ch)
+            ]
+        except Exception:
+            # One inconsistent guild cache must not hide every other destination.
+            logger.exception("Falha ao listar canais graváveis do guild %s; ignorado", getattr(guild, "id", "?"))
+            continue
         guilds.append({
             "guildId": str(guild.id),
             "guildName": guild.name,
