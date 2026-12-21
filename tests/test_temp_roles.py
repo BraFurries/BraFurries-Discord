@@ -264,9 +264,28 @@ async def test_expired_final_grant_removes_discord_role_and_deletes_row(monkeypa
     monkeypatch.setattr(routine_functions, "hasActiveTempRoleSibling", lambda *_args: active_sibling)
     monkeypatch.setattr(routine_functions, "deleteTempRole", deleted)
     monkeypatch.setattr(routine_functions, "has_active_manual_grant", lambda *_: False)
+    monkeypatch.setattr(routine_functions, "team_role_required", lambda *_: False)
 
     await routine_functions.removeTempRoles(bot)
     member.remove_roles.assert_awaited_once_with(role)
+    deleted.assert_called_once_with(9)
+
+
+@async_test
+async def test_expired_legacy_grant_keeps_role_required_by_linked_team_role(monkeypatch):
+    role = SimpleNamespace(id=50, name="Role")
+    member = SimpleNamespace(id=7, display_name="User", roles=[role], remove_roles=AsyncMock())
+    record, bot, active_sibling = cleanup_context(member=member, role=role, active_sibling=False)
+    deleted = Mock()
+    monkeypatch.setattr(routine_functions, "getExpiringTempRoles", lambda _guild_id: [record])
+    monkeypatch.setattr(routine_functions, "getTempRoleExpirationState", lambda _id: {"is_expired": True})
+    monkeypatch.setattr(routine_functions, "hasActiveTempRoleSibling", lambda *_args: active_sibling)
+    monkeypatch.setattr(routine_functions, "deleteTempRole", deleted)
+    monkeypatch.setattr(routine_functions, "has_active_manual_grant", lambda *_: False)
+    monkeypatch.setattr(routine_functions, "team_role_required", lambda *_: True)
+
+    await routine_functions.removeTempRoles(bot)
+    member.remove_roles.assert_not_awaited()
     deleted.assert_called_once_with(9)
 
 
@@ -296,6 +315,7 @@ async def test_duplicate_expired_grants_remove_role_once_and_delete_every_row(mo
     monkeypatch.setattr(routine_functions, "hasActiveTempRoleSibling", lambda *_args: False)
     monkeypatch.setattr(routine_functions, "deleteTempRole", deleted)
     monkeypatch.setattr(routine_functions, "has_active_manual_grant", lambda *_: False)
+    monkeypatch.setattr(routine_functions, "team_role_required", lambda *_: False)
 
     await routine_functions.removeTempRoles(bot)
     member.remove_roles.assert_awaited_once_with(role)
@@ -313,6 +333,7 @@ async def test_legacy_expiration_preserves_active_manual_grant(monkeypatch):
     monkeypatch.setattr(routine_functions, "getTempRoleExpirationState", lambda _id: {"is_expired": True})
     monkeypatch.setattr(routine_functions, "hasActiveTempRoleSibling", lambda *_a: False)
     monkeypatch.setattr(routine_functions, "has_active_manual_grant", manual)
+    monkeypatch.setattr(routine_functions, "team_role_required", lambda *_: False)
     monkeypatch.setattr(routine_functions, "deleteTempRole", deleted)
 
     await routine_functions.removeTempRoles(bot)
@@ -335,6 +356,7 @@ async def test_expired_migrated_legacy_role_transfers_to_active_manual_grant(mon
                         lambda _id: {"is_expired": True})
     monkeypatch.setattr(routine_functions, "hasActiveTempRoleSibling", lambda *_: False)
     monkeypatch.setattr(routine_functions, "has_active_manual_grant", lambda *_: True)
+    monkeypatch.setattr(routine_functions, "team_role_required", lambda *_: False)
     monkeypatch.setattr(routine_functions, "transfer_legacy_expiration_to_manual", transfer)
     monkeypatch.setattr(routine_functions, "deleteTempRole", expired)
 

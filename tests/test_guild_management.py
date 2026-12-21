@@ -354,9 +354,9 @@ def test_resources_are_scoped_to_the_requested_guild_and_keep_snowflakes_as_stri
     resources = build_guild_resources(FakeGuild())
     assert resources["guildId"] == "1480343896461545606"
     assert resources["roles"] == [
-        {"id": "20", "name": "Acima do Coddy", "position": 30, "managed": False, "editableByBot": False},
-        {"id": "15", "name": "Coddy", "position": 20, "managed": False, "editableByBot": False},
-        {"id": "10", "name": "Moderador", "position": 5, "managed": False, "editableByBot": True},
+        {"id": "20", "name": "Acima do Coddy", "position": 30, "managed": False, "editableByBot": False, "sensitive": False},
+        {"id": "15", "name": "Coddy", "position": 20, "managed": False, "editableByBot": False, "sensitive": False},
+        {"id": "10", "name": "Moderador", "position": 5, "managed": False, "editableByBot": True, "sensitive": False},
     ]
     assert resources["channels"] == [
         {"id": "201", "name": "Voz livre", "type": "voice", "categoryId": None},
@@ -704,3 +704,33 @@ def test_portaria_invite_bypass_accepts_only_invite_owned_by_current_guild(monke
             guild,
             {"bypassType": "invite", "value": "foreign-code"},
         ))
+
+
+def test_resources_mark_roles_below_the_actor_top_role():
+    class R:
+        def __init__(self, id, position):
+            self.id, self.name, self.position, self.managed = id, f"r{id}", position, False
+            self.permissions = SimpleNamespace(administrator=False)
+        def __gt__(self, other):
+            return self.position > other.position
+        def __lt__(self, other):
+            return self.position < other.position
+        def __eq__(self, other):
+            return isinstance(other, R) and self.id == other.id
+        def __hash__(self):
+            return hash(self.id)
+
+    default, low, mid, high = R(1, 0), R(10, 1), R(20, 2), R(30, 3)
+    actor = SimpleNamespace(top_role=mid)
+    perms = SimpleNamespace(manage_channels=True, manage_roles=True, administrator=False)
+    guild = SimpleNamespace(
+        id=5, owner_id=99, roles=[default, low, mid, high], default_role=default,
+        me=SimpleNamespace(guild_permissions=perms, top_role=high),
+        get_member=lambda user_id: {7: actor, 99: SimpleNamespace(top_role=low)}.get(user_id),
+        by_category=lambda: [], categories=[])
+    editable = {item["id"]: item["editableByActor"] for item in build_guild_resources(guild, 7)["roles"]}
+    assert editable == {"10": True, "20": False, "30": False}
+    owner = {item["id"]: item["editableByActor"] for item in build_guild_resources(guild, 99)["roles"]}
+    assert owner == {"10": True, "20": True, "30": True}  # Discord owner is above any hierarchy
+    assert all(not item["editableByActor"] for item in build_guild_resources(guild, 8)["roles"])
+    assert "editableByActor" not in build_guild_resources(guild)["roles"][0]

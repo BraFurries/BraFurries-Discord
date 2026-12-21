@@ -10,6 +10,7 @@ from core.auto_join_roles import is_sensitive
 from core.form_views import register_published_form_views
 from core.portaria_views import register_pending_portaria_views, sync_pending_portaria_clarification_buttons
 from core.temporary_role_reconciler import reconcile_temporary_roles
+from core.team_role_discord_reconciler import reconcile_team_roles, requeue_member
 from core.portaria_clarification import (register_open_clarification_ticket_views,
     reconcile_incomplete_clarification_tickets, reconcile_stale_closing_clarification_tickets)
 from message_services.bot_status_api import BotStatusApi
@@ -473,6 +474,7 @@ async def initialize_bot():
     register_open_clarification_ticket_views(bot)
     portariaClarificationButtonSync.start()
     temporaryRoleGrantSync.start()
+    teamRoleDiscordSync.start()
     register_published_form_views(bot)
     for guild in bot.guilds:
         await _refresh_invite_cache_for_guild(guild)
@@ -643,6 +645,12 @@ async def on_member_join(member: discord.Member):
     invite_link_used, invited_by = await _detect_used_invite(member)
 
     membership_synced = await _observe_member_via_api(member)
+
+    try:
+        # Discord roles linked to the member's internal team roles: apply now.
+        requeue_member(member.guild.id, member.id)
+    except Exception:
+        logger.exception('Falha ao reenfileirar cargos internos vinculados para %s', member.id)
 
     if membership_synced:
         try:
@@ -1189,6 +1197,17 @@ async def temporaryRoleGrantSync():
 
 @temporaryRoleGrantSync.before_loop
 async def beforeTemporaryRoleGrantSync():
+    await bot.wait_until_ready()
+
+
+@tasks.loop(minutes=1)
+async def teamRoleDiscordSync():
+    """Apply Discord roles linked to internal team roles (desired state from the API)."""
+    await reconcile_team_roles(bot, limit=25)
+
+
+@teamRoleDiscordSync.before_loop
+async def beforeTeamRoleDiscordSync():
     await bot.wait_until_ready()
 
 

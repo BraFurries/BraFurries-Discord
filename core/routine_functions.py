@@ -8,6 +8,7 @@ from discord.ext import commands
 from core.database import *
 from core.temp_role_locks import temp_role_lock
 from core.temporary_role_reconciler import has_active_manual_grant, transfer_legacy_expiration_to_manual
+from core.team_role_discord_reconciler import team_role_required
 from core.levels import level_from_total_xp
 from core.xp_policy import XpPolicy
 from core.runtime_config import get_optional_discord_snowflake
@@ -1228,7 +1229,11 @@ async def removeTempRoles(bot:commands.Bot):
                     TempRole['disc_community_id'], guild_id,
                     TempRole['user_id'], TempRole['role_id'],
                 )
-                if has_legacy_sibling or has_manual_sibling:
+                # A Discord role linked to the member's internal team role is kept.
+                has_team_requirement = team_role_required(
+                    guild_id, TempRole['user_id'], TempRole['role_id'],
+                )
+                if has_legacy_sibling or has_manual_sibling or has_team_requirement:
                     if has_manual_sibling:
                         transfer_legacy_expiration_to_manual(
                             TempRole['id'], guild_id,

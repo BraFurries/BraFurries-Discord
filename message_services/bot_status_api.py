@@ -19,6 +19,7 @@ from core.backup_runtime import BackupBusyError, BackupRestoreEngine
 from core.theme_runtime import ThemeRuntime
 from core.guild_management import apply_guild_operation, build_guild_resources, build_structure_preview, can_manage_guild
 from core.bulk_role_assignment import BulkRolePreviewError, build_bulk_role_preview
+from core.team_role_holders import RoleHoldersError, build_role_holders
 from core.role_tool_runtime import RoleToolRuntime, RoleToolRuntimeError
 from core.role_migration import build_role_migration_preview
 from core.channel_permission_copy import (
@@ -360,7 +361,8 @@ class BotStatusApi:
         guild, error = self._authorized_guild(request)
         if error is not None:
             return error
-        return web.json_response(build_guild_resources(guild))
+        actor_id = int(request.match_info['discord_user_id'])
+        return web.json_response(build_guild_resources(guild, actor_id))
 
     async def _handle_role_tool_access(self, request: web.Request) -> web.Response:
         if not self.token:
@@ -431,6 +433,35 @@ class BotStatusApi:
         except (ValueError, KeyError, TypeError):
             return web.json_response({'error': 'invalid_role_preview_request'}, status=422)
         return web.json_response(preview)
+
+    async def _handle_role_holders(self, request: web.Request) -> web.Response:
+        # Read-only divergence source for linked team roles; same internal auth
+        # and fail-closed member cache as the bulk role preview.
+        if not self.token:
+            return web.json_response({'error': 'operation_auth_not_configured'}, status=503)
+        guild, error = self._authorized_guild(request)
+        if error is not None:
+            return error
+        try:
+            role_id = int(request.match_info['role_id'])
+            if role_id <= 0:
+                raise ValueError('invalid_identifier')
+            try:
+                result = build_role_holders(guild, role_id)
+            except RoleHoldersError as exc:
+                if exc.code != 'member_cache_incomplete':
+                    raise
+                try:
+                    await asyncio.wait_for(guild.chunk(cache=True), timeout=20)
+                except (asyncio.TimeoutError, discord.ClientException, discord.HTTPException):
+                    return web.json_response({'error': 'member_cache_unavailable'}, status=503)
+                result = build_role_holders(guild, role_id)
+        except RoleHoldersError as exc:
+            status = 404 if exc.code == 'role_not_found' else 503
+            return web.json_response({'error': exc.code}, status=status)
+        except (ValueError, KeyError, TypeError):
+            return web.json_response({'error': 'invalid_identifier'}, status=422)
+        return web.json_response(result)
 
     async def _handle_role_migration_preview(self, request: web.Request) -> web.Response:
         # Read-only preview with the same internal auth and fail-closed member
@@ -1421,6 +1452,7 @@ class BotStatusApi:
         app.router.add_get('/guilds/{guild_id}/resources/{discord_user_id}', self._handle_guild_resources)
         app.router.add_get('/guilds/{guild_id}/roles/{role_id}/bulk-preview/{discord_user_id}', self._handle_bulk_role_preview)
         app.router.add_get('/guilds/{guild_id}/roles/migration-preview/{source_role_id}/{target_role_id}/{discord_user_id}', self._handle_role_migration_preview)
+        app.router.add_get('/guilds/{guild_id}/roles/{role_id}/holders/{discord_user_id}', self._handle_role_holders)
         app.router.add_get('/guilds/{guild_id}/role-tools/access/{discord_user_id}', self._handle_role_tool_access)
         app.router.add_post('/guilds/{guild_id}/role-tools/{operation_id}/dispatch/{discord_user_id}', self._handle_role_tool_dispatch)
         app.router.add_post('/guilds/{guild_id}/structure-preview/{discord_user_id}', self._handle_structure_preview)
