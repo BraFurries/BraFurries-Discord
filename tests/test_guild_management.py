@@ -354,9 +354,9 @@ def test_resources_are_scoped_to_the_requested_guild_and_keep_snowflakes_as_stri
     resources = build_guild_resources(FakeGuild())
     assert resources["guildId"] == "1480343896461545606"
     assert resources["roles"] == [
-        {"id": "20", "name": "Acima do Coddy", "position": 30, "managed": False, "editableByBot": False},
-        {"id": "15", "name": "Coddy", "position": 20, "managed": False, "editableByBot": False},
-        {"id": "10", "name": "Moderador", "position": 5, "managed": False, "editableByBot": True},
+        {"id": "20", "name": "Acima do Coddy", "position": 30, "managed": False, "editableByBot": False, "sensitive": False},
+        {"id": "15", "name": "Coddy", "position": 20, "managed": False, "editableByBot": False, "sensitive": False},
+        {"id": "10", "name": "Moderador", "position": 5, "managed": False, "editableByBot": True, "sensitive": False},
     ]
     assert resources["channels"] == [
         {"id": "201", "name": "Voz livre", "type": "voice", "categoryId": None},

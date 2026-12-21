@@ -43,6 +43,16 @@ def _published_portaria_button_label(message: discord.Message, flow_id: int) -> 
     return labels[0] if len(labels) == 1 else None
 
 
+def _role_is_sensitive(role: Any) -> bool:
+    from core.auto_join_roles import is_sensitive
+
+    try:
+        return bool(is_sensitive(role))
+    except AttributeError:
+        # Roles without a permission set cannot grant anything sensitive.
+        return False
+
+
 def can_manage_guild(guild: discord.Guild, user_id: int) -> bool:
     member = guild.get_member(user_id)
     if member is None:
@@ -90,6 +100,8 @@ def build_guild_resources(guild: discord.Guild) -> dict[str, Any]:
                 and role != guild.default_role
                 and role.position < bot_top_position
             ),
+            # Administrative permissions: never linkable to internal team roles.
+            "sensitive": _role_is_sensitive(role),
         }
         for role in roles
     ]

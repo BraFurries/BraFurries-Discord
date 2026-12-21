@@ -88,6 +88,7 @@ def test_expiration_removes_only_owned_role_without_active_sibling(monkeypatch):
     guild,role,member=make_guild(present=True)
     bot,_,finish=prepare(monkeypatch,guild)
     monkeypatch.setattr(worker,"_other_active_grant",lambda _:False)
+    monkeypatch.setattr(worker,"team_role_required",lambda *_:False)
     asyncio.run(worker.reconcile_grant(bot,row("EXPIRED",owned=True)))
     member.remove_roles.assert_awaited_once()
     assert finish.call_args.kwargs["error"] is None
@@ -236,3 +237,13 @@ def test_preexisting_role_is_never_claimed_after_concurrent_cancel(monkeypatch):
     asyncio.run(worker.reconcile_grant(bot,row()))
     member.add_roles.assert_not_awaited()
     remember.assert_not_called()
+
+
+def test_expiration_keeps_role_required_by_linked_team_role(monkeypatch):
+    guild,role,member=make_guild(present=True)
+    bot,_,finish=prepare(monkeypatch,guild)
+    monkeypatch.setattr(worker,"_other_active_grant",lambda _:False)
+    monkeypatch.setattr(worker,"team_role_required",lambda *_:True)
+    asyncio.run(worker.reconcile_grant(bot,row("EXPIRED",owned=True)))
+    member.remove_roles.assert_not_awaited()
+    assert finish.call_args.kwargs["error"] is None

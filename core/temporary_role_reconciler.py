@@ -10,6 +10,7 @@ import discord
 from datetime import datetime, timezone
 from core.database import pooled_connection
 from core.temp_role_locks import temp_role_lock
+from core.team_role_discord_reconciler import team_role_required
 
 log = logging.getLogger(__name__)
 
@@ -239,7 +240,9 @@ async def reconcile_grant(bot, row: dict) -> None:
                         await member.add_roles(role,reason=f"BraFurries: cargo temporário #{row['id']}")
                         added=True
                         added_now=True
-                elif added and role in member.roles and not _other_active_grant(row):
+                elif (added and role in member.roles and not _other_active_grant(row)
+                      and not team_role_required(guild_id,user_id,role_id)):
+                    # An internal team role linked to this Discord role keeps it.
                     await member.remove_roles(role,reason=f"BraFurries: cargo temporário encerrado #{row['id']}")
             # A missing member on revoke means there is no accessible Discord
             # side effect left to perform. History remains durable.
