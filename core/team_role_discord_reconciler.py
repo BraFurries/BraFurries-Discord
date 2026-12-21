@@ -34,11 +34,13 @@ def _due_rows(limit: int = 25) -> list[dict]:
                JOIN community_discord cd ON cd.community_id=s.community_id
                     AND cd.guild_id=s.guild_id AND cd.active=1
                WHERE s.sync_status='PENDING'
-                  OR (s.sync_status='FAILED' AND (
+                  -- last_checked_at is written by Coddy in UTC; updated_at follows the
+                  -- server's local clock (CURRENT_TIMESTAMP) and must not be compared to UTC.
+                  OR (s.sync_status='FAILED' AND (s.last_checked_at IS NULL OR (
                         (s.last_error_code='MEMBER_NOT_IN_GUILD'
-                         AND s.updated_at<UTC_TIMESTAMP(6)-INTERVAL {ABSENT_MEMBER_RETRY_HOURS} HOUR)
+                         AND s.last_checked_at<UTC_TIMESTAMP(6)-INTERVAL {ABSENT_MEMBER_RETRY_HOURS} HOUR)
                      OR (COALESCE(s.last_error_code,'')<>'MEMBER_NOT_IN_GUILD'
-                         AND s.updated_at<UTC_TIMESTAMP(6)-INTERVAL {FAILED_RETRY_MINUTES} MINUTE)))
+                         AND s.last_checked_at<UTC_TIMESTAMP(6)-INTERVAL {FAILED_RETRY_MINUTES} MINUTE))))
                   OR (s.sync_status='APPLIED' AND s.desired=1
                       AND (s.last_checked_at IS NULL OR
                            s.last_checked_at<UTC_TIMESTAMP(6)-INTERVAL {APPLIED_RECHECK_MINUTES} MINUTE))
