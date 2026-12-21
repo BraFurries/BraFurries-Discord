@@ -361,7 +361,8 @@ class BotStatusApi:
         guild, error = self._authorized_guild(request)
         if error is not None:
             return error
-        return web.json_response(build_guild_resources(guild))
+        actor_id = int(request.match_info['discord_user_id'])
+        return web.json_response(build_guild_resources(guild, actor_id))
 
     async def _handle_role_tool_access(self, request: web.Request) -> web.Response:
         if not self.token:

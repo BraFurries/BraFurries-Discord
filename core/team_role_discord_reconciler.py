@@ -98,6 +98,18 @@ def _temporary_grant_requires(row: dict) -> bool:
         return cursor.fetchone() is not None
 
 
+def _sensitive_link_confirmed(row: dict) -> bool:
+    """A Discord role with administrative permissions needs an explicit admin/owner link."""
+    with pooled_connection() as cursor:
+        cursor.execute(
+            """SELECT 1 FROM community_team_role_discord_roles
+               WHERE community_id=%s AND guild_id=%s AND discord_role_id=%s
+                 AND is_sensitive=1 AND sensitive_confirmed_at IS NOT NULL LIMIT 1""",
+            (row["community_id"], row["guild_id"], row["discord_role_id"]),
+        )
+        return cursor.fetchone() is not None
+
+
 def team_role_required(guild_id: int, discord_user_id: int, role_id: int) -> bool:
     """Used by temporary-role expiry: never remove a role an internal team role requires."""
     with pooled_connection() as cursor:
@@ -175,9 +187,10 @@ async def reconcile_row(bot, row: dict) -> None:
                         raise ValueError("ROLE_HIERARCHY")
                     if desired:
                         if role not in member.roles:
-                            # Delegated team managers must never grant
-                            # administrative Discord permissions this way.
-                            if is_sensitive(role):
+                            # Administrative permissions only through a link a
+                            # Community admin or the owner confirmed as sensitive;
+                            # a role edited on Discord after linking is refused.
+                            if is_sensitive(role) and not _sensitive_link_confirmed(row):
                                 raise ValueError("ROLE_SENSITIVE_PERMISSIONS")
                             await member.add_roles(
                                 role, reason=f"BraFurries: cargo interno vinculado #{row['id']}")

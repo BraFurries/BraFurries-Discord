@@ -55,13 +55,14 @@ def row(desired=True):
                 desired=int(desired), sync_status="PENDING", version=1)
 
 
-def prepare(monkeypatch, guild, *, temporary=False):
+def prepare(monkeypatch, guild, *, temporary=False, confirmed=False):
     claimed = Mock(return_value=2)
     finished = Mock(return_value=True)
     monkeypatch.setattr(worker, "temp_role_lock", no_lock)
     monkeypatch.setattr(worker, "_claim", claimed)
     monkeypatch.setattr(worker, "_finish", finished)
     monkeypatch.setattr(worker, "_temporary_grant_requires", lambda _row: temporary)
+    monkeypatch.setattr(worker, "_sensitive_link_confirmed", lambda _row: confirmed)
     monkeypatch.setattr(worker, "is_sensitive", lambda role: role.permissions.administrator)
     bot = SimpleNamespace(get_guild=lambda gid: guild if gid == 1 else None)
     return bot, claimed, finished
@@ -118,7 +119,7 @@ def test_active_temporary_grant_keeps_the_role(monkeypatch):
     assert error_of(finish) is None
 
 
-def test_sensitive_role_is_never_granted(monkeypatch):
+def test_sensitive_role_needs_a_confirmed_link(monkeypatch):
     guild, role, member = make_guild(sensitive=True)
     bot, _, finish = prepare(monkeypatch, guild)
     asyncio.run(worker.reconcile_row(bot, row()))
@@ -163,3 +164,11 @@ def test_role_holders_exclude_bots_and_require_full_cache():
     assert exc.value.code == "member_cache_incomplete"
     with pytest.raises(RoleHoldersError):
         build_role_holders(SimpleNamespace(id=1, chunked=True, get_role=lambda _id: None), 50)
+
+
+def test_sensitive_role_is_granted_through_a_confirmed_link(monkeypatch):
+    guild, role, member = make_guild(sensitive=True)
+    bot, _, finish = prepare(monkeypatch, guild, confirmed=True)
+    asyncio.run(worker.reconcile_row(bot, row()))
+    member.add_roles.assert_awaited_once()
+    assert error_of(finish) is None
