@@ -2,6 +2,7 @@ import asyncio
 import logging
 import random
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from math import ceil
 from typing import Any, Literal, Optional
 
@@ -36,14 +37,29 @@ from core.database import (
 from core.service_commands import (
     ServiceCommandError,
     execute_service_command,
-    has_service_command,
 )
 
 from core.database import getGuildAgeRoleIds
+from core.database import (
+    is_store_service_supported,
+    prune_message_reward_days,
+    reward_message_activity,
+)
+from core.economy_settings import get_economy_settings
 from core.notifications import notify_owner_and_user
 
 
 BETTING_EMOJIS = ["🍒", "🍋", "🍉", "⭐", "💎", "🍀", "🎲", "🍇", "🍓", "🍍"]
+
+
+ECONOMY_DISABLED_MESSAGE = "A economia está desativada neste servidor."
+REWARD_TIMEZONE = ZoneInfo("America/Sao_Paulo")
+
+
+def _coins(guild_id: int, value: int, *, bold: bool = True) -> str:
+    """Amount with the guild's currency name and symbol (configured on the site)."""
+
+    return get_economy_settings(int(guild_id or 0)).amount(value, bold=bold)
 
 
 def _has_adult_role(member: Member) -> bool:
@@ -800,7 +816,7 @@ class CoinRainView(ui.View):
 
     def build_message(self) -> str:
         message_lines = [
-            f"{self.owner.mention} jogou **{self.total}** moedas para o alto!"
+            f"{self.owner.mention} jogou {_coins(self.guild.id if self.guild else 0, self.total)} para o alto!"
         ]
 
         if self._finished and self._refunded_amount > 0:
@@ -809,7 +825,7 @@ class CoinRainView(ui.View):
             )
         elif self.remaining > 0 and not self._finished:
             message_lines.append(
-                f"Restam **{self.remaining}** moedas no chão. Clique no botão abaixo para pegar."
+                f"Restam {_coins(self.guild.id if self.guild else 0, self.remaining)} no chão. Clique no botão abaixo para pegar."
             )
         else:
             message_lines.append("Todas as moedas foram coletadas! ✅")
@@ -839,8 +855,7 @@ class CoinRainView(ui.View):
             for user_id, amount in sorted_claims:
                 member = self.guild.get_member(user_id) if self.guild is not None else None
                 mention = member.mention if member is not None else f"<@{user_id}>"
-                plural = "s" if amount > 1 else ""
-                summary_lines.append(f"{mention} — **{amount}** moeda{plural}")
+                summary_lines.append(f"{mention} — {_coins(self.guild.id if self.guild else 0, amount)}")
         else:
             summary_lines.append(
                 "As moedas ficaram no chão, mas ninguém pegou nenhuma."
@@ -850,7 +865,7 @@ class CoinRainView(ui.View):
             summary_lines.append("O tempo da chuva terminou.")
         if self._refunded_amount > 0:
             summary_lines.append(
-                f"{self.owner.mention} recebeu o estorno de **{self._refunded_amount}** moedas não coletadas."
+                f"{self.owner.mention} recebeu o estorno de {_coins(self.guild.id if self.guild else 0, self._refunded_amount)} não coletadas."
             )
 
         return summary_lines
@@ -899,11 +914,10 @@ class CoinRainView(ui.View):
             return
 
         if new_amount == 1:
-            message = "Você pegou **1** moeda!"
+            message = f"Você pegou {_coins(self.guild.id if self.guild else 0, 1)}!"
         else:
-            plural = "s" if new_amount > 1 else ""
             message = (
-                f"Você já pegou **{new_amount}** moeda{plural} nesta chuva!"
+                f"Você já pegou {_coins(self.guild.id if self.guild else 0, new_amount)} nesta chuva!"
             )
 
         previous_response = self._claim_responses.get(interaction.user.id)
@@ -945,7 +959,7 @@ class CoinRainView(ui.View):
         if refund_amount > 0 and self.guild is not None:
             adjust_user_economy_balance(self.guild.id, self.owner, refund_amount)
             self.owner_refund_text = (
-                f"{self.owner.mention} recebeu o estorno de **{refund_amount}** moedas não coletadas."
+                f"{self.owner.mention} recebeu o estorno de {_coins(self.guild.id if self.guild else 0, refund_amount)} não coletadas."
             )
 
         await self._finalize_distribution(timed_out=True)
@@ -1049,6 +1063,53 @@ class EconomyCog(EconomyErrorNotifier, commands.GroupCog, name="eco"):
     def __init__(self, bot: commands.Bot):
         super().__init__()
         self.bot = bot
+        self._message_reward_seen: dict[tuple[int, int], float] = {}
+        self._last_prune_date = None
+
+    async def interaction_check(self, interaction: Interaction) -> bool:  # type: ignore[override]
+        """Every /eco command is unavailable while the economy is turned off on the site."""
+
+        if interaction.guild is None:
+            return True
+        if get_economy_settings(interaction.guild.id).enabled:
+            return True
+        if not interaction.response.is_done():
+            await interaction.response.send_message(ECONOMY_DISABLED_MESSAGE, ephemeral=True)
+        return False
+
+    @commands.Cog.listener()
+    async def on_message(self, message: Message) -> None:
+        """Coins for chatting (configured on the site), with cooldown and daily cap."""
+
+        if message.guild is None or message.author.bot or message.webhook_id is not None:
+            return
+        settings = get_economy_settings(message.guild.id)
+        if not settings.message_rewards_enabled:
+            return
+        key = (message.guild.id, message.author.id)
+        now = asyncio.get_running_loop().time()
+        last = self._message_reward_seen.get(key)
+        if last is not None and now - last < max(1, settings.message_cooldown_seconds):
+            return
+        self._message_reward_seen[key] = now
+        if len(self._message_reward_seen) > 50_000:
+            self._message_reward_seen.clear()
+        today = datetime.now(REWARD_TIMEZONE).date()
+        try:
+            await asyncio.to_thread(
+                reward_message_activity,
+                message.guild.id,
+                message.author,
+                coins=settings.coins_per_message,
+                daily_cap=settings.daily_message_cap,
+                cooldown_seconds=settings.message_cooldown_seconds,
+                reward_date=today,
+            )
+            if self._last_prune_date != today:
+                self._last_prune_date = today
+                await asyncio.to_thread(prune_message_reward_days, today - timedelta(days=7))
+        except Exception:
+            logging.exception("Falha ao creditar moedas por mensagem na guild %s", message.guild.id)
 
     @staticmethod
     def _validate_bet_value(valor: int) -> Optional[str]:
@@ -1196,9 +1257,9 @@ class EconomyCog(EconomyErrorNotifier, commands.GroupCog, name="eco"):
                 net_result = amount if member == winner else -amount
                 colour = 0x2ECC71 if net_result > 0 else 0xE74C3C
                 description = (
-                    f"Você ganhou **{net_result}** moedas."
+                    f"Você ganhou {_coins(guild.id, net_result)}."
                     if net_result > 0
-                    else f"Você perdeu **{abs(net_result)}** moedas."
+                    else f"Você perdeu {_coins(guild.id, abs(net_result))}."
                 )
                 member_embed = Embed(
                     title="Resultado da aposta",
@@ -1207,7 +1268,7 @@ class EconomyCog(EconomyErrorNotifier, commands.GroupCog, name="eco"):
                 )
                 member_embed.add_field(
                     name="Saldo atual",
-                    value=f"**{balance}** moedas.",
+                    value=f"{_coins(guild.id, balance)}.",
                     inline=False,
                 )
                 result_embeds.append(member_embed)
@@ -1345,7 +1406,7 @@ class EconomyCog(EconomyErrorNotifier, commands.GroupCog, name="eco"):
                 "Somente o membro mencionado pode aceitar."
                 if valor is None
                 else (
-                    f"{interaction.user.mention} convidou {membro.mention} para uma aposta de **{valor}** moedas.\n"
+                    f"{interaction.user.mention} convidou {membro.mention} para uma aposta de {_coins(interaction.guild.id, valor)}.\n"
                     "Somente o membro mencionado pode aceitar."
                 )
             )
@@ -1419,10 +1480,10 @@ class EconomyCog(EconomyErrorNotifier, commands.GroupCog, name="eco"):
             net_result = payout - valor
             await interaction.followup.send(
                 (
-                    f"Valor apostado: **{valor}** moedas.\n"
+                    f"Valor apostado: {_coins(interaction.guild.id, valor)}.\n"
                     f"Multiplicador: {multiplier}x.\n"
-                    f"Resultado: {'+' if net_result >= 0 else ''}{net_result} moedas.\n"
-                    f"Saldo atual: **{new_balance}** moedas."
+                    f"Resultado: {'+' if net_result >= 0 else ''}{_coins(interaction.guild.id, net_result, bold=False)}.\n"
+                    f"Saldo atual: {_coins(interaction.guild.id, new_balance)}."
                 ),
                 ephemeral=True,
             )
@@ -1452,9 +1513,9 @@ class EconomyCog(EconomyErrorNotifier, commands.GroupCog, name="eco"):
         await interaction.response.defer()
         balance = get_user_economy_balance(interaction.guild.id, target)
         if target.id == interaction.user.id:
-            message = f"Seu saldo atual é de **{balance}** moedas."
+            message = f"Seu saldo atual é de {_coins(interaction.guild.id, balance)}."
         else:
-            message = f"O saldo de {target.mention} é de **{balance}** moedas."
+            message = f"O saldo de {target.mention} é de {_coins(interaction.guild.id, balance)}."
         await interaction.followup.send(message)
 
     @app_commands.command(name="transferir", description="Transfere saldo para outro membro.")
@@ -1479,12 +1540,14 @@ class EconomyCog(EconomyErrorNotifier, commands.GroupCog, name="eco"):
             return
 
         await interaction.response.defer()
+        taxa = get_economy_settings(interaction.guild.id).transfer_tax(valor)
         try:
             novo_saldo_origem, _ = transfer_user_economy_balance(
                 interaction.guild.id,
                 interaction.user,
                 membro,
                 valor,
+                taxa,
             )
         except ValueError as error:
             await self._notify_economy_error(
@@ -1496,9 +1559,15 @@ class EconomyCog(EconomyErrorNotifier, commands.GroupCog, name="eco"):
             )
             return
 
+        taxa_texto = (
+            f" {membro.mention} recebeu {_coins(interaction.guild.id, valor - taxa)} "
+            f"(taxa de {_coins(interaction.guild.id, taxa)})."
+            if taxa
+            else ""
+        )
         await interaction.followup.send(
-            f"Transferência concluída! Você enviou **{valor}** moedas para {membro.mention}. "
-            f"Seu novo saldo é **{novo_saldo_origem}** moedas.",
+            f"Transferência concluída! Você enviou {_coins(interaction.guild.id, valor)} para {membro.mention}."
+            f"{taxa_texto} Seu novo saldo é {_coins(interaction.guild.id, novo_saldo_origem)}.",
         )
 
     @app_commands.command(name="loja", description="Exibe os itens disponíveis na loja da comunidade.")
@@ -1546,6 +1615,8 @@ class EconomyCog(EconomyErrorNotifier, commands.GroupCog, name="eco"):
                 ephemeral=True,
             )
             return
+
+        items = [item for item in items if item.get("active", True)]
 
         def _is_item_available(store_item: dict) -> bool:
             if store_item["is_service"]:
@@ -1609,7 +1680,10 @@ class EconomyCog(EconomyErrorNotifier, commands.GroupCog, name="eco"):
                 owner_name = item.get("owner_display_name") or "Membro da comunidade"
                 owner_text = f"Vendido por: {owner_name}"
 
-            details = [f"Preço: **{price}** moedas", quantity_text, owner_text]
+            details = [f"Preço: {_coins(interaction.guild.id, price)}", quantity_text, owner_text]
+            description_value = str(item.get("item_description") or "").strip()
+            if description_value:
+                details.insert(0, description_value)
             if item["is_service"]:
                 duration_value = item.get("duration")
                 if duration_value:
@@ -1685,7 +1759,7 @@ class EconomyCog(EconomyErrorNotifier, commands.GroupCog, name="eco"):
             service_duration = result.get("service_duration") or item.get("duration")
             store_item_id = int(item["id"])
 
-            if not has_service_command(store_item_id):
+            if not is_store_service_supported(item):
                 await interaction.followup.send(
                     "Este serviço não possui um comportamento implementado no momento. A compra foi cancelada.",
                     ephemeral=True,
@@ -1703,9 +1777,9 @@ class EconomyCog(EconomyErrorNotifier, commands.GroupCog, name="eco"):
                 return
 
             base_message = (
-                f"Compra concluída! Você adquiriu **{item_name}** por **{total_spent}** moedas.\n"
+                f"Compra concluída! Você adquiriu **{item_name}** por {_coins(interaction.guild.id, total_spent)}.\n"
                 "O serviço está disponível no seu inventário. Deseja usá-lo agora?\n"
-                f"Seu novo saldo é **{new_balance}** moedas."
+                f"Seu novo saldo é {_coins(interaction.guild.id, new_balance)}."
             )
             if service_duration:
                 base_message += (
@@ -1736,8 +1810,8 @@ class EconomyCog(EconomyErrorNotifier, commands.GroupCog, name="eco"):
 
         await interaction.followup.send(
             (
-                f"Compra concluída! Você adquiriu **{item_name}** por **{total_spent}** moedas.\n"
-                f"{quantity_text}\nSeu novo saldo é **{new_balance}** moedas."
+                f"Compra concluída! Você adquiriu **{item_name}** por {_coins(interaction.guild.id, total_spent)}.\n"
+                f"{quantity_text}\nSeu novo saldo é {_coins(interaction.guild.id, new_balance)}."
             ),
             ephemeral=True,
         )
@@ -1814,7 +1888,7 @@ class EconomyCog(EconomyErrorNotifier, commands.GroupCog, name="eco"):
             await interaction.response.send_message(
                 (
                     "Você não possui moedas suficientes para jogar essa quantidade. "
-                    f"Seu saldo atual é de **{saldo_atual}** moedas."
+                    f"Seu saldo atual é de {_coins(interaction.guild.id, saldo_atual)}."
                 ),
                 ephemeral=True,
             )
@@ -1824,7 +1898,7 @@ class EconomyCog(EconomyErrorNotifier, commands.GroupCog, name="eco"):
         await interaction.response.send_message(view.build_message(), view=view)
         view.message = await interaction.original_response()
         await interaction.followup.send(
-            f"Saldo restante: **{novo_saldo}** moedas.",
+            f"Saldo restante: {_coins(interaction.guild.id, novo_saldo)}.",
             ephemeral=True,
         )
 
@@ -1871,13 +1945,13 @@ class EconomyAdminCog(EconomyErrorNotifier, commands.GroupCog, name="admin-eco")
             if operacao == "adicionar":
                 novo_saldo = adjust_user_economy_balance(interaction.guild.id, membro, valor)
                 feedback = (
-                    f"Saldo atualizado! {membro.mention} recebeu **{valor}** moedas e agora possui "
-                    f"**{novo_saldo}** moedas."
+                    f"Saldo atualizado! {membro.mention} recebeu {_coins(interaction.guild.id, valor)} e agora possui "
+                    f"{_coins(interaction.guild.id, novo_saldo)}."
                 )
             else:
                 novo_saldo = set_user_economy_balance(interaction.guild.id, membro, valor)
                 feedback = (
-                    f"Saldo definido! {membro.mention} agora possui exatamente **{novo_saldo}** moedas."
+                    f"Saldo definido! {membro.mention} agora possui exatamente {_coins(interaction.guild.id, novo_saldo)}."
                 )
         except ValueError as error:
             await self._notify_economy_error(
@@ -1977,7 +2051,7 @@ class EconomyAdminCog(EconomyErrorNotifier, commands.GroupCog, name="admin-eco")
             )
             return
 
-        detalhes = [f"Preço: **{item['item_price']}** moedas"]
+        detalhes = [f"Preço: {_coins(interaction.guild.id, item['item_price'])}"]
         if item["is_service"]:
             detalhes.append("Tipo: Serviço comunitário")
             if item.get("duration"):
@@ -2096,7 +2170,7 @@ class EconomyAdminCog(EconomyErrorNotifier, commands.GroupCog, name="admin-eco")
             )
             return
 
-        detalhes = [f"Preço: **{item['item_price']}** moedas"]
+        detalhes = [f"Preço: {_coins(interaction.guild.id, item['item_price'])}"]
         if item["is_service"]:
             detalhes.append("Tipo: Serviço comunitário")
             if item.get("duration"):
