@@ -9,7 +9,10 @@ import discord
 import pytest
 from aiohttp.test_utils import make_mocked_request
 
-from core.guild_webhooks import build_embed, create_webhook, delete_webhook, list_webhooks, send_webhook_message
+from core.guild_webhooks import (
+    build_embed, create_webhook, delete_webhook, describe_embed, edit_webhook_message,
+    list_webhooks, read_webhook_message, send_webhook_message,
+)
 from message_services.bot_status_api import BotStatusApi
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 20
@@ -215,3 +218,70 @@ def test_endpoint_requires_token_and_guild_access():
     assert call(bot, {"content": "Oi"}, token=None)[0] == 503
     assert call(bot, {"content": "Oi"}, actor=43)[0] == 403
     assert call(bot, {"content": "Oi"})[0] == 200
+
+
+def not_found():
+    return discord.NotFound(Mock(status=404, reason="x"), "x")
+
+
+def sent_message(**overrides):
+    link_preview = discord.Embed(title="Prévia do link")
+    link_preview.type = "link"
+    return SimpleNamespace(**{
+        "id": 888, "content": "Olá", "author": SimpleNamespace(name="Raposa"),
+        "embeds": [discord.Embed(title="T", color=0x8A3594), link_preview], **overrides,
+    })
+
+
+def with_message(webhook, channel, others=()):
+    webhook.fetch_message = AsyncMock(return_value=sent_message())
+    webhook.edit_message = AsyncMock(return_value=sent_message(content="Nova", embeds=[]))
+    channel.webhooks = AsyncMock(return_value=[*others, webhook])
+
+
+def test_embed_survives_reading_and_sending_again():
+    data = {
+        "title": "T", "description": "D", "url": "https://e.com", "color": 0x8A3594,
+        "timestamp": "2026-12-22T12:00:00+00:00", "authorName": "A", "authorUrl": "https://e.com/a",
+        "authorIconUrl": "https://e.com/i.png", "footerText": "F", "footerIconUrl": "https://e.com/f.png",
+        "thumbnailUrl": "https://e.com/t.png", "imageUrl": "https://e.com/b.png",
+        "fields": [{"name": "N", "value": "V", "inline": True}],
+    }
+    assert describe_embed(build_embed(data)) == data
+
+
+def test_read_finds_the_sending_webhook_and_ignores_link_previews():
+    bot, guild, channel, webhooks = setup()
+    stranger = make_webhook(901, user=SimpleNamespace(id=99), fetch_message=AsyncMock())
+    sibling = make_webhook(902, fetch_message=AsyncMock(side_effect=not_found()))
+    with_message(webhooks[0], channel, others=[stranger, sibling])
+    result = asyncio.run(read_webhook_message(bot, guild, ACTOR_ID, "777", "888"))
+    assert result["webhookId"] == "900" and result["content"] == "Olá"
+    assert [embed["title"] for embed in result["embeds"]] == ["T"]
+    assert "super-secret" not in json.dumps(result)
+    stranger.fetch_message.assert_not_awaited()
+
+
+def test_edit_replaces_content_and_embeds_without_mentions():
+    bot, guild, channel, webhooks = setup()
+    with_message(webhooks[0], channel)
+    result = asyncio.run(edit_webhook_message(bot, guild, ACTOR_ID, "777", "888", {"content": "Nova"}))
+    assert result["content"] == "Nova"
+    call_args = webhooks[0].edit_message.await_args
+    assert call_args.args == (888,)
+    assert call_args.kwargs["content"] == "Nova" and call_args.kwargs["embeds"] == []
+    assert call_args.kwargs["allowed_mentions"].everyone is False
+
+
+def test_message_of_someone_else_or_without_permission_is_never_edited():
+    bot, guild, channel, webhooks = setup()
+    webhooks[0].fetch_message = AsyncMock(side_effect=not_found())
+    webhooks[0].edit_message = AsyncMock()
+    channel.webhooks = AsyncMock(return_value=webhooks)
+    with pytest.raises(LookupError, match="message_not_found"):
+        asyncio.run(edit_webhook_message(bot, guild, ACTOR_ID, "777", "888", {"content": "Nova"}))
+    bot, guild, channel, webhooks = setup(actor=perms(manage_webhooks=False))
+    channel.webhooks = AsyncMock()
+    with pytest.raises(PermissionError):
+        asyncio.run(read_webhook_message(bot, guild, ACTOR_ID, "777", "888"))
+    channel.webhooks.assert_not_awaited()

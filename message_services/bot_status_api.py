@@ -34,7 +34,9 @@ from core.log_types import DEFAULT_LOG_TYPES, LEGACY_CALL_LOG_TYPES, LOG_TYPE_LA
 from core.recent_logs import RecentLogBufferHandler
 from core.runtime_metrics import RuntimeMetrics, RuntimeMetricsProvider
 from core.xp_runtime_control import refresh_xp_runtime, simulate_xp_runtime
-from core.guild_webhooks import create_webhook, delete_webhook, list_webhooks, send_webhook_message
+from core.guild_webhooks import (
+    create_webhook, delete_webhook, edit_webhook_message, list_webhooks, read_webhook_message, send_webhook_message,
+)
 from core.coddy_web_operations import apply_presence, read_live_presence, writable_destinations, send_message
 from schemas.models.bot import MyBot
 
@@ -317,6 +319,18 @@ class BotStatusApi:
         async def operation(guild, actor_id):
             return await send_webhook_message(
                 self.bot, guild, actor_id, request.match_info['webhook_id'], await request.json())
+        return await self._run_webhook_operation(request, operation)
+
+    async def _handle_webhook_message_read(self, request: web.Request) -> web.Response:
+        return await self._run_webhook_operation(
+            request, lambda guild, actor_id: read_webhook_message(
+                self.bot, guild, actor_id, request.match_info['channel_id'], request.match_info['message_id']))
+
+    async def _handle_webhook_message_edit(self, request: web.Request) -> web.Response:
+        async def operation(guild, actor_id):
+            return await edit_webhook_message(
+                self.bot, guild, actor_id, request.match_info['channel_id'],
+                request.match_info['message_id'], await request.json())
         return await self._run_webhook_operation(request, operation)
 
     async def _handle_managed_guilds(self, request: web.Request) -> web.Response:
@@ -1535,6 +1549,8 @@ class BotStatusApi:
         app.router.add_post('/guilds/{guild_id}/webhooks/{discord_user_id}', self._handle_webhook_create)
         app.router.add_delete('/guilds/{guild_id}/webhooks/{webhook_id}/{discord_user_id}', self._handle_webhook_delete)
         app.router.add_post('/guilds/{guild_id}/webhooks/{webhook_id}/messages/{discord_user_id}', self._handle_webhook_send)
+        app.router.add_get('/guilds/{guild_id}/webhook-messages/{channel_id}/{message_id}/{discord_user_id}', self._handle_webhook_message_read)
+        app.router.add_put('/guilds/{guild_id}/webhook-messages/{channel_id}/{message_id}/{discord_user_id}', self._handle_webhook_message_edit)
         app.router.add_get('/logs', self._handle_logs)
         app.router.add_get('/admin-stream', self._handle_admin_stream)
 
