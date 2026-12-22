@@ -15,6 +15,7 @@ from decimal import Decimal
 from threading import RLock
 from enum import Enum
 import json
+import re
 import base64
 import hashlib
 from core.verifications import validate_birthdate
@@ -2178,8 +2179,8 @@ def hasGPTEnabled(guild:discord.Guild):
         SELECT  has_gpt_enabled AS enabled,
                 gpt_model AS model
         FROM config_server_settings
-        WHERE server_guild_id = '{guild.id}';"""
-        cursor.execute(query)
+        WHERE server_guild_id = %s;"""
+        cursor.execute(query, (int(guild.id),))
         return cursor.fetchone()
 
 
@@ -4514,8 +4515,10 @@ def includeLocale(guildId: int, abbrev:str, user:discord.User, availableLocals:l
         for local in availableLocals:
             if local['locale_abbrev'] == abbrev:
                 try:
-                    query = f"""INSERT INTO user_locale (user_id, locale_id) VALUES ('{user_id}','{local['id']}');"""
-                    cursor.execute(query)
+                    cursor.execute(
+                        "INSERT INTO user_locale (user_id, locale_id) VALUES (%s, %s)",
+                        (user_id, local['id']),
+                    )
                     return True
                 except:
                     return False
@@ -4968,14 +4971,14 @@ def admConnectTelegramAccount(guild_id: int, discord_user:discord.Member, user_t
         #checa se o usuário já está cadastrado no banco de dados
         user_id = includeUser(discord_user, guild_id)
         #checa se o user_telegram já está cadastrado no banco de dados
-        query = f"""SELECT * FROM user_telegram WHERE user_id = '{user_id}';"""
-        cursor.execute(query)
+        cursor.execute("SELECT * FROM user_telegram WHERE user_id = %s", (user_id,))
         myresult = cursor.fetchall()
         if myresult == []:
             try:
-                query = f"""INSERT INTO user_telegram (user_id, username, display_name, banned)
-            VALUES ('{user_id}', '{user_telegram}', '{discord_user.nick}', 'FALSE');"""
-                cursor.execute(query)
+                cursor.execute(
+                    "INSERT INTO user_telegram (user_id, username, display_name, banned) VALUES (%s, %s, %s, 'FALSE')",
+                    (user_id, user_telegram, discord_user.nick),
+                )
                 return True
             except:
                 return False
@@ -5845,14 +5848,12 @@ def getMemberWarnings(
 ) -> list[Warning]:
     with pooled_connection() as cursor:
         user_id = includeUser(discord_user, guild_id)
-        query = f"""SELECT community_id FROM community_discord WHERE guild_id = '{guild_id}';"""
-        cursor.execute(query)
+        cursor.execute("SELECT community_id FROM community_discord WHERE guild_id = %s", (int(guild_id),))
         community_id = cursor.fetchone()["community_id"]
-        query = f"""SELECT date, reason, expired FROM user_warnings
-    WHERE user_id = '{user_id}'
-    AND community_id = '{community_id}'
-    ORDER BY date DESC;"""
-        cursor.execute(query)
+        cursor.execute(
+            "SELECT date, reason, expired FROM user_warnings WHERE user_id = %s AND community_id = %s ORDER BY date DESC",
+            (user_id, community_id),
+        )
         results:list[Warning] = cursor.fetchall()
         warnings = [
             Warning(warning["date"], warning["reason"], warning["expired"])
@@ -7662,35 +7663,49 @@ def clearCustomRoleRoleIdById(row_id: int) -> bool:
         return True
 
 
+# Column names can't be bound as parameters: only these two are accepted.
+_SERVER_MESSAGE_COLUMNS = {"birthday": "birthday", "bump": "bump"}
+
+
+def _server_message_column(messageType: str) -> str:
+    column = _SERVER_MESSAGE_COLUMNS.get(str(getattr(messageType, "value", messageType)))
+    if column is None:
+        raise ValueError(f"Tipo de mensagem do servidor desconhecido: {messageType!r}")
+    return column
+
+
 def getServerMessage(messageType:ServerMessagesEnum, guild_id:int):
+    column = _server_message_column(messageType)
     with pooled_connection(True) as cursor:
-        query = f"""SELECT {messageType} 
-        FROM discord_server_messages
-        WHERE server_guild_id = {guild_id}"""
-        cursor.execute(query)
+        cursor.execute(
+            f"SELECT {column} FROM discord_server_messages WHERE server_guild_id = %s",
+            (int(guild_id),),
+        )
         message = cursor.fetchone()
         return message if message != None else None
 
 def setServerMessage(guild_id:int, messageType:ServerMessagesEnum, message:str):
+    column = _server_message_column(messageType)
     with pooled_connection(True) as cursor:
-        query = f"""SELECT * 
-    FROM discord_server_messages
-    WHERE server_guild_id = {guild_id}"""
-        cursor.execute(query)
-        myresult = cursor.fetchone()
+        # Values are always bound (never interpolated): the text comes from server staff.
+        cursor.execute(
+            "SELECT id FROM discord_server_messages WHERE server_guild_id = %s LIMIT 1",
+            (int(guild_id),),
+        )
+        existing = cursor.fetchone()
         try:
-            if myresult == None:
-                query = f"""INSERT INTO discord_server_messages (server_guild_id, {messageType})
-        VALUES ({guild_id}, '{message}')"""
-                cursor.execute(query)
-                return True
+            if existing is None:
+                cursor.execute(
+                    f"INSERT INTO discord_server_messages (server_guild_id, {column}) VALUES (%s, %s)",
+                    (int(guild_id), str(message)),
+                )
             else:
-                query = f"""UPDATE discord_server_messages
-        SET {messageType} = '{message}'
-        WHERE server_guild_id = {guild_id}"""
-                cursor.execute(query)
-                return True
-        except Exception as e:
+                cursor.execute(
+                    f"UPDATE discord_server_messages SET {column} = %s WHERE server_guild_id = %s",
+                    (str(message), int(guild_id)),
+                )
+            return True
+        except Exception:
             return False
 
 
