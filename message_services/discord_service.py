@@ -33,6 +33,7 @@ from dotenv import load_dotenv
 import random
 from core.runtime_config import env_flag_enabled
 from core.command_analytics import record_completion as record_command_completion
+from core.command_error_alerts import format_command_error_alert, incident_reference, user_error_message
 from core.community_lifecycle_api import (
     CommunityLifecycleApiClient,
     CommunityLifecycleApiError,
@@ -774,16 +775,7 @@ async def on_app_command_error(ctx, error):
             return None
 
     async def _notify_admin(error_message: str):
-        channel_name = getattr(ctx.channel, 'name', str(ctx.channel))
-        user_name = getattr(ctx.user, 'display_name', str(ctx.user))
-        command_name = getattr(getattr(ctx, 'command', None), 'name', 'desconhecido')
-        text = (
-            'Coddy apresentou um erro: \n'
-            f'**Canal**: {channel_name} \n'
-            f'**Usuário**: {user_name} \n'
-            f'**Comando**: {command_name} \n'
-            f'**Erro**:{error_message}'
-        )
+        text = format_command_error_alert(ctx, error_message)
 
         telegram_token = os.getenv('TELEGRAM_TOKEN')
         telegram_admin = os.getenv('TELEGRAM_ADMIN')
@@ -827,12 +819,21 @@ async def on_app_command_error(ctx, error):
         return await _reply_user(f'Esse comando está em cooldown! Tente novamente em {error.retry_after:.2f} segundos.')
 
     original_error = getattr(error, 'original', error)
+    # Server log with traceback and the same code shown to the user; no command arguments.
+    logger.error(
+        'Erro no comando %s (código=%s, guild=%s, usuário=%s)',
+        getattr(getattr(ctx, 'command', None), 'qualified_name', 'desconhecido'),
+        incident_reference(ctx) or 'sem código',
+        getattr(ctx, 'guild_id', None),
+        getattr(getattr(ctx, 'user', None), 'id', None),
+        exc_info=original_error,
+    )
     if isinstance(original_error, discord.DiscordServerError):
-        reply = await _reply_user('Discord indisponível temporariamente. Tente novamente em instantes.')
+        reply = await _reply_user(user_error_message('Discord indisponível temporariamente. Tente novamente em instantes.', ctx))
         asyncio.create_task(_notify_admin(original_error))
         return reply
 
-    reply = await _reply_user('Ocorreu um erro ao processar seu comando. Tente novamente em instantes.')
+    reply = await _reply_user(user_error_message('Ocorreu um erro ao processar seu comando. Tente novamente em instantes.', ctx))
     asyncio.create_task(_notify_admin(original_error))
     return reply
 
