@@ -34,6 +34,7 @@ from core.log_types import DEFAULT_LOG_TYPES, LEGACY_CALL_LOG_TYPES, LOG_TYPE_LA
 from core.recent_logs import RecentLogBufferHandler
 from core.runtime_metrics import RuntimeMetrics, RuntimeMetricsProvider
 from core.xp_runtime_control import refresh_xp_runtime, simulate_xp_runtime
+from core.raffles import announce_raffle, present_members, publish_raffle, refresh_raffle
 from core.guild_webhooks import (
     create_webhook, delete_webhook, edit_webhook_message, list_webhooks, read_webhook_message, send_webhook_message,
 )
@@ -276,8 +277,14 @@ class BotStatusApi:
         guild, error = self._authorized_guild(request)
         if error is not None:
             return error
+        actor_id = int(request.match_info['discord_user_id'])
+        return await self._discord_operation(lambda: operation(guild, actor_id))
+
+    async def _discord_operation(self, operation, *, forbidden: str = 'bot_missing_manage_webhooks',
+                                 missing: str = 'webhook_not_found') -> web.Response:
+        """Tell apart what Discord refused (4xx) from an unknown outcome (503)."""
         try:
-            return web.json_response(await operation(guild, int(request.match_info['discord_user_id'])))
+            return web.json_response(await operation())
         except PermissionError as exc:
             return web.json_response({'error': str(exc)}, status=403)
         except LookupError as exc:
@@ -286,9 +293,9 @@ class BotStatusApi:
             code = str(exc) if str(exc).startswith('invalid_') else 'invalid_message'
             return web.json_response({'error': code}, status=422)
         except discord.Forbidden:
-            return web.json_response({'error': 'bot_missing_manage_webhooks'}, status=403)
+            return web.json_response({'error': forbidden}, status=403)
         except discord.NotFound:
-            return web.json_response({'error': 'webhook_not_found'}, status=404)
+            return web.json_response({'error': missing}, status=404)
         except discord.HTTPException as exc:
             if exc.code == 30007:
                 return web.json_response({'error': 'channel_webhook_limit'}, status=409)
@@ -300,6 +307,39 @@ class BotStatusApi:
             return web.json_response({'error': 'discord_uncertain'}, status=503)
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
             return web.json_response({'error': 'discord_uncertain'}, status=503)
+
+    async def _handle_raffle_publish(self, request: web.Request) -> web.Response:
+        if not self.token:
+            return web.json_response({'error': 'operation_auth_not_configured'}, status=503)
+        guild, error = self._authorized_guild(request)
+        if error is not None:
+            return error
+        return await self._discord_operation(
+            lambda: publish_raffle(guild, int(request.match_info['discord_user_id']),
+                                   int(request.match_info['raffle_id'])),
+            forbidden='bot_cannot_send', missing='channel_not_found')
+
+    async def _handle_raffle_effect(self, request: web.Request) -> web.Response:
+        """Effects of the API scheduler: internal token only, no person acting."""
+        if not self.token:
+            return web.json_response({'error': 'operation_auth_not_configured'}, status=503)
+        if not bool(self._initialized_getter()) or not self.bot.is_ready():
+            return web.json_response({'error': 'bot_not_ready'}, status=503)
+        guild = self.bot.get_guild(int(request.match_info['guild_id']))
+        if guild is None:
+            return web.json_response({'error': 'guild_not_found'}, status=404)
+        raffle_id = int(request.match_info['raffle_id'])
+        effect = request.match_info['effect']
+
+        async def operation():
+            if effect == 'refresh':
+                return await refresh_raffle(guild, raffle_id)
+            payload = await request.json()
+            if effect == 'announce':
+                return await announce_raffle(guild, raffle_id, payload)
+            return await present_members(guild, payload)
+
+        return await self._discord_operation(operation, forbidden='bot_cannot_send', missing='message_not_found')
 
     async def _handle_webhook_list(self, request: web.Request) -> web.Response:
         return await self._run_webhook_operation(
@@ -1551,6 +1591,8 @@ class BotStatusApi:
         app.router.add_post('/guilds/{guild_id}/webhooks/{webhook_id}/messages/{discord_user_id}', self._handle_webhook_send)
         app.router.add_get('/guilds/{guild_id}/webhook-messages/{channel_id}/{message_id}/{discord_user_id}', self._handle_webhook_message_read)
         app.router.add_put('/guilds/{guild_id}/webhook-messages/{channel_id}/{message_id}/{discord_user_id}', self._handle_webhook_message_edit)
+        app.router.add_post(r'/guilds/{guild_id:\d+}/raffles/{raffle_id:\d+}/publish/{discord_user_id}', self._handle_raffle_publish)
+        app.router.add_post(r'/guilds/{guild_id:\d+}/raffles/{raffle_id:\d+}/{effect:refresh|announce|present}', self._handle_raffle_effect)
         app.router.add_get('/logs', self._handle_logs)
         app.router.add_get('/admin-stream', self._handle_admin_stream)
 
