@@ -34,7 +34,8 @@ import random
 from core.runtime_config import env_flag_enabled
 from core.command_analytics import record_completion as record_command_completion
 from core.command_error_alerts import format_command_error_alert, incident_reference, user_error_message
-from core.command_incidents import incident_from_interaction, record_command_incident
+from core.command_incidents import incident_from_interaction
+from core.command_alert_policy import report_command_failure
 from core.command_incident_notifier import deliver_incident_notifications
 from core.community_lifecycle_api import (
     CommunityLifecycleApiClient,
@@ -777,9 +778,7 @@ async def on_app_command_error(ctx, error):
         except Exception:
             return None
 
-    async def _notify_admin(error_message: str):
-        text = format_command_error_alert(ctx, error_message)
-
+    async def _send_telegram(text: str):
         telegram_token = os.getenv('TELEGRAM_TOKEN')
         telegram_admin = os.getenv('TELEGRAM_ADMIN')
         if not telegram_token or not telegram_admin:
@@ -831,16 +830,15 @@ async def on_app_command_error(ctx, error):
         getattr(getattr(ctx, 'user', None), 'id', None),
         exc_info=original_error,
     )
-    # Durable history (best effort, never blocks the reply): who was affected and by what.
-    asyncio.create_task(record_command_incident(incident_from_interaction(ctx, original_error)))
+    # Durable history + Telegram alert without flooding (best effort, never blocks the reply).
+    asyncio.create_task(report_command_failure(
+        incident_from_interaction(ctx, original_error),
+        format_command_error_alert(ctx, original_error),
+        _send_telegram,
+    ))
     if isinstance(original_error, discord.DiscordServerError):
-        reply = await _reply_user(user_error_message('Discord indisponível temporariamente. Tente novamente em instantes.', ctx))
-        asyncio.create_task(_notify_admin(original_error))
-        return reply
-
-    reply = await _reply_user(user_error_message('Ocorreu um erro ao processar seu comando. Tente novamente em instantes.', ctx))
-    asyncio.create_task(_notify_admin(original_error))
-    return reply
+        return await _reply_user(user_error_message('Discord indisponível temporariamente. Tente novamente em instantes.', ctx))
+    return await _reply_user(user_error_message('Ocorreu um erro ao processar seu comando. Tente novamente em instantes.', ctx))
 
 @bot.event
 async def on_message(message: discord.Message):
