@@ -3,6 +3,8 @@ import logging
 import random
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
+
+from core.economy_daily import claim_daily
 from math import ceil
 from typing import Any, Literal, Optional
 
@@ -1515,6 +1517,34 @@ class EconomyCog(EconomyErrorNotifier, commands.GroupCog, name="eco"):
         else:
             message = f"O saldo de {target.mention} é de {_coins(interaction.guild.id, balance)}."
         await interaction.followup.send(message)
+
+    @app_commands.command(name="diario", description="Resgata a recompensa diária de moedas.")
+    async def diario(self, interaction: Interaction):
+        if interaction.guild is None:
+            await interaction.response.send_message("Este comando só pode ser usado dentro de um servidor.")
+            return
+        # Personal result: only the member sees it (keeps the chat clean).
+        await interaction.response.defer(ephemeral=True)
+        guild_id = interaction.guild.id
+        today = datetime.now(REWARD_TIMEZONE).date()
+        outcome = await asyncio.to_thread(claim_daily, guild_id, interaction.user, today)
+        tomorrow = datetime.combine(today + timedelta(days=1), datetime.min.time(), REWARD_TIMEZONE)
+        stamp = f"<t:{int(tomorrow.timestamp())}:R>"
+        if outcome.status == "claimed":
+            streak = f"🔥 Sequência: **{outcome.streak}** dia{'s' if outcome.streak != 1 else ''}"
+            await interaction.followup.send(
+                f"Você resgatou {_coins(guild_id, outcome.reward)} hoje! {streak}.\n"
+                f"Volte {stamp} para ganhar {_coins(guild_id, outcome.next_reward)}."
+            )
+        elif outcome.status == "already":
+            text = f"Você já resgatou a recompensa de hoje. A próxima libera {stamp}"
+            if outcome.next_reward:
+                text += f" e vale {_coins(guild_id, outcome.next_reward)}"
+            await interaction.followup.send(text + ".")
+        else:
+            await interaction.followup.send(
+                "A recompensa diária não está ativa neste servidor. A equipe pode ligar em **Economia** no painel do Coddy."
+            )
 
     @app_commands.command(name="transferir", description="Transfere saldo para outro membro.")
     @app_commands.describe(membro="Membro que receberá o saldo.", valor="Valor a ser transferido.")
