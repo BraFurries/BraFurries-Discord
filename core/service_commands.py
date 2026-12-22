@@ -80,6 +80,10 @@ async def execute_service_command(
         Data limite de validade calculada para o serviço, quando aplicável.
     """
 
+    if item.get("service_type") == "TEMPORARY_ROLE":
+        await grant_temporary_role_service(interaction, item)
+        return
+
     handler = get_service_command(store_item_id)
     if handler is None:
         raise ServiceCommandError(
@@ -87,6 +91,48 @@ async def execute_service_command(
         )
 
     await handler(interaction, item, inventory_entry, used_at, valid_until)
+
+
+async def grant_temporary_role_service(interaction: Interaction, item: dict[str, Any]) -> None:
+    """Store service configured on the site: a role for ``duration`` seconds.
+
+    Stored as a temporary role grant so the existing reconciler applies it,
+    removes it at expiry and keeps team-required roles intact.
+    """
+
+    import asyncio
+
+    from core.database import grant_store_temporary_role
+    from core.temporary_role_reconciler import reconcile_temporary_roles
+
+    guild = interaction.guild
+    if guild is None:
+        raise ServiceCommandError("Não foi possível identificar o servidor para ativar o serviço.")
+    try:
+        service_guild_id = int(item.get("service_guild_id") or 0)
+        role_id = int(item.get("service_role_id") or 0)
+        duration = int(item.get("duration") or 0)
+    except (TypeError, ValueError):
+        service_guild_id = role_id = duration = 0
+    if service_guild_id != guild.id:
+        raise ServiceCommandError("Este cargo só pode ser ativado no servidor em que ele existe.")
+    if duration <= 0 or guild.get_role(role_id) is None:
+        raise ServiceCommandError("O cargo deste item não existe mais no servidor. Avise a equipe.")
+
+    await asyncio.to_thread(
+        grant_store_temporary_role,
+        guild_id=guild.id,
+        buyer=interaction.user,
+        role_id=role_id,
+        duration_seconds=duration,
+        item_name=str(item.get("item_name") or "item").strip(),
+    )
+    try:
+        await reconcile_temporary_roles(interaction.client, limit=10)
+    except Exception:  # pragma: no cover - the periodic reconciler retries
+        import logging
+
+        logging.exception("Falha ao aplicar imediatamente o cargo da loja; o reconciliador tentará de novo.")
 
 
 VIP_ROLE_ID = get_optional_discord_snowflake("CODDY_LEGACY_VIP_ROLE_ID") or 0
