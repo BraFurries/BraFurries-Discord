@@ -25,6 +25,7 @@ from core.database import (
 )
 from core.discord_events import getStaffRoles
 from core.form_views import FORM_FLOW_CUSTOM_ID_PREFIX, FormFlowButtonView
+from core.portaria_cooldown import blocked_message as portaria_cooldown_message, fetch_cooldown as fetch_portaria_cooldown
 from core.portaria_views import (
     PORTARIA_APPROVE_PREFIX,
     PORTARIA_REJECT_PREFIX,
@@ -447,6 +448,22 @@ class FormsCog(commands.Cog):
                     )
                 )
                 return
+
+            # Wait after a staff rejection (site: Portaria > Entrada). A staff
+            # account release or an invite bypass skips it.
+            if not account_release_override and not invite_bypass_detected and interaction.client.user:
+                retry_at = await asyncio.to_thread(
+                    fetch_portaria_cooldown,
+                    interaction.guild.id,
+                    interaction.user.id,
+                    interaction.client.user.id,
+                )
+                if retry_at is not None:
+                    await interaction.response.send_message(
+                        content=portaria_cooldown_message(retry_at),
+                        ephemeral=True,
+                    )
+                    return
 
         questions = get_form_questions(flow_data["id"])
         if not questions:
