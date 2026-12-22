@@ -34,6 +34,8 @@ import random
 from core.runtime_config import env_flag_enabled
 from core.command_analytics import record_completion as record_command_completion
 from core.command_error_alerts import format_command_error_alert, incident_reference, user_error_message
+from core.command_incidents import incident_from_interaction, record_command_incident
+from core.command_incident_notifier import deliver_incident_notifications
 from core.community_lifecycle_api import (
     CommunityLifecycleApiClient,
     CommunityLifecycleApiError,
@@ -476,6 +478,7 @@ async def initialize_bot():
     portariaClarificationButtonSync.start()
     temporaryRoleGrantSync.start()
     teamRoleDiscordSync.start()
+    commandIncidentNotifications.start()
     register_published_form_views(bot)
     for guild in bot.guilds:
         await _refresh_invite_cache_for_guild(guild)
@@ -828,6 +831,8 @@ async def on_app_command_error(ctx, error):
         getattr(getattr(ctx, 'user', None), 'id', None),
         exc_info=original_error,
     )
+    # Durable history (best effort, never blocks the reply): who was affected and by what.
+    asyncio.create_task(record_command_incident(incident_from_interaction(ctx, original_error)))
     if isinstance(original_error, discord.DiscordServerError):
         reply = await _reply_user(user_error_message('Discord indisponível temporariamente. Tente novamente em instantes.', ctx))
         asyncio.create_task(_notify_admin(original_error))
@@ -1209,6 +1214,17 @@ async def teamRoleDiscordSync():
 
 @teamRoleDiscordSync.before_loop
 async def beforeTeamRoleDiscordSync():
+    await bot.wait_until_ready()
+
+
+@tasks.loop(minutes=1)
+async def commandIncidentNotifications():
+    """DMs that staff asked to send about fixed command failures (never automatic)."""
+    await deliver_incident_notifications(bot, limit=20)
+
+
+@commandIncidentNotifications.before_loop
+async def beforeCommandIncidentNotifications():
     await bot.wait_until_ready()
 
 
