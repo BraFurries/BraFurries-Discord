@@ -176,9 +176,9 @@ A partial Discord member view is never submitted as complete and therefore canno
 - `/eco comprar` — compra item da loja com saldo.
 - `/eco inventario` — mostra itens possuídos.
 - `/eco chuva` — distribui recompensa coletiva no chat.
-- `/admin-eco set-saldo` **(staff)** — define/ajusta saldo de usuário.
-- `/admin-eco loja-adicionar` **(staff)** — adiciona item à loja.
-- `/admin-eco loja-editar` **(staff)** — edita item existente da loja.
+- `/admin-eco set-saldo` **(staff)** — mostra o link do painel (saldo agora é ajustado pelo site, com auditoria).
+- `/admin-eco loja-adicionar` **(staff)** — mostra o link do painel (loja agora é gerenciada pelo site).
+- `/admin-eco loja-editar` **(staff)** — mostra o link do painel (loja agora é gerenciada pelo site).
 
 ### Play e coop
 - `/play boop` — interação social rápida entre membros.
@@ -240,7 +240,7 @@ A partial Discord member view is never submitted as complete and therefore canno
 ### Administração geral (`/admin`)
 - `/admin conectar_conta` **(staff/admin)** — vincula conta externa/serviço ao bot.
 - `/admin mensagens_servidor` **(staff/admin)** — configura mensagens institucionais do servidor.
-- `/admin configurar-servidor` **(staff/admin)** — aplica configurações gerais do servidor no bot.
+- `/admin configurar-servidor` **(staff/admin)** — mostra se economia e IA estão ativas; para mudar, aponta para o painel.
 - `/admin logs` **(staff/admin)** — configura/consulta canais e tipos de logs.
 - `/admin config_ia` **(staff/admin)** — ajusta parâmetros de recursos de IA.
 - `/admin set_token_ia` **(staff/admin)** — define token/chave de integração de IA.
@@ -251,15 +251,15 @@ A partial Discord member view is never submitted as complete and therefore canno
 
 #### Subcomandos administrativos
 - `/admin canais setar_ia` **(staff/admin)** — define canais usados pelos recursos de IA.
-- `/admin canais setar_aniversario` **(staff/admin)** — define canal de avisos de aniversário.
+- `/admin canais setar_aniversario` **(staff/admin)** — mostra o link do painel (Canais).
 - `/admin cargos setar` **(staff/admin)** — configura cargos operacionais usados pelo bot.
 - `/admin portaria setar` **(staff/admin)** — configura canais/cargos/regras da portaria.
-- `/admin bump setar_warn` **(staff/admin)** — configura aviso de cooldown/uso de bump.
-- `/admin bump setar_reward` **(staff/admin)** — configura recompensa por bump.
-- `/admin bump setar_mensal` **(staff/admin)** — configura meta/reward mensal de bump.
+- `/admin bump setar_warn` **(staff/admin)** — mostra o link do painel (Bump).
+- `/admin bump setar_reward` **(staff/admin)** — mostra o link do painel (Bump).
+- `/admin bump setar_mensal` **(staff/admin)** — mostra o link do painel (Bump).
 - `/admin staff registrar` **(staff/admin)** — registra membro como staff no sistema.
 - `/admin staff remover` **(staff/admin)** — remove membro do cadastro de staff.
-- `/admin auto-cargos configurar` **(staff/admin)** — configura distribuição automática de cargos.
+- `/admin auto-cargos configurar` **(staff/admin)** — mostra o link do painel (Cargos automáticos).
 - `/admin moderacao_colaborativa setar` **(staff/admin)** — configura sistema de moderação colaborativa.
 - `/admin hashtags status` **(staff/admin)** — mostra status do sistema de hashtags.
 - `/admin hashtags ativar` **(staff/admin)** — ativa/desativa sistema de hashtags.

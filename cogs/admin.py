@@ -11,17 +11,14 @@ import discord
 from core.database import (
     setServerMessage,
     getConfig,
-    updateServerConfig,
     get_portaria_base_config,
     getStaffRoles as getStaffRoleIds,
     getAutoJoinRolesConfig,
-    setAutoJoinRolesConfig,
     get_allowed_feature_channels,
     getVipRoleDivisionConfig,
     getVipRolesConfig,
     getVipCustomRolePrefixConfig,
     getBirthdayMessageChannelId,
-    setBirthdayMessageChannelId,
     getCollaborativeModerationConfig,
     getHashtagRoleMentionsConfig,
     setHashtagRoleMentionsConfig,
@@ -31,9 +28,6 @@ from core.database import (
     getLogConfig,
     upsertLogConfig,
     getBumpConfig,
-    setBumpWarningConfig,
-    setBumpMonthlyRewardConfig,
-    set_bump_reward_economy_config,
     getLevelConfig,
 )
 from core.notifications import notify_owner_and_user
@@ -42,6 +36,8 @@ from core.log_targets import validate_log_target
 from core.log_types import DEFAULT_LOG_TYPES, LOG_TYPE_LABELS
 from core.auto_join_roles import is_sensitive
 from schemas.types.server_messages import ServerMessages
+from core.panel_links import moved_to_panel_message
+from core.economy_settings import is_economy_enabled
 
 
 
@@ -569,44 +565,12 @@ class AdminCog(commands.Cog):
         economia: bool | None = None,
         ia: bool | None = None,
     ):
-        if economia is None and ia is None:
-            config = getConfig(ctx.guild)
-            embed = discord.Embed(
-                title='Configurações do Servidor',
-                color=discord.Color.blurple(),
-            )
-            embed.add_field(
-                name='Economia',
-                value='Ativada' if config.get('hasEconomyEnabled') else 'Desativada',
-                inline=False,
-            )
-            embed.add_field(
-                name='Respostas por IA',
-                value='Ativadas' if config.get('hasGptEnabled') else 'Desativadas',
-                inline=False,
-            )
-            return await ctx.response.send_message(embed=embed, ephemeral=True)
-
-        staff_roles = getStaffRoles(ctx.guild)
-        if not any(role in ctx.user.roles for role in staff_roles):
-            return await ctx.response.send_message(
-                content='Você não tem permissão para alterar as configurações.',
-                ephemeral=True,
-            )
-
-        updates = {}
-        if economia is not None:
-            updates['has_economy_enabled'] = economia
-        if ia is not None:
-            updates['has_gpt_enabled'] = ia
-
-        updated = updateServerConfig(ctx.guild_id, **updates)
-        if not updated:
-            return await ctx.response.send_message(
-                content='Não foi possível atualizar as configurações.',
-                ephemeral=True,
-            )
-
+        if economia is not None or ia is not None:
+            # Moved to the Coddy site (API: permission check + Activity audit).
+            labels = [label for label, value in (('A economia', economia), ('A IA', ia)) if value is not None]
+            sections = [section for section, value in (('economy', economia), ('ai', ia)) if value is not None]
+            messages = [await moved_to_panel_message(ctx.guild_id, label, section) for label, section in zip(labels, sections)]
+            return await ctx.response.send_message(content='\n\n'.join(messages), ephemeral=True)
         config = getConfig(ctx.guild)
         embed = discord.Embed(
             title='Configurações do Servidor',
@@ -614,7 +578,8 @@ class AdminCog(commands.Cog):
         )
         embed.add_field(
             name='Economia',
-            value='Ativada' if config.get('hasEconomyEnabled') else 'Desativada',
+            # config_economy is the source the runtime uses (set on the site).
+            value='Ativada' if is_economy_enabled(ctx.guild_id) else 'Desativada',
             inline=False,
         )
         embed.add_field(
@@ -622,11 +587,7 @@ class AdminCog(commands.Cog):
             value='Ativadas' if config.get('hasGptEnabled') else 'Desativadas',
             inline=False,
         )
-        await ctx.response.send_message(
-            content='Configurações atualizadas com sucesso!',
-            embed=embed,
-            ephemeral=True,
-        )
+        return await ctx.response.send_message(embed=embed, ephemeral=True)
 
     @admin.command(name="logs", description="Lista e edita as configurações de logs do servidor")
     @app_commands.default_permissions(administrator=True)
@@ -688,42 +649,9 @@ class AdminCog(commands.Cog):
         ctx: Interaction,
         canal: discord.TextChannel,
     ):
-        if not isinstance(ctx.user, discord.Member) or not ctx.user.guild_permissions.administrator:
-            return await ctx.response.send_message(
-                content='Apenas administradores podem alterar essa configuração.',
-                ephemeral=True,
-            )
-
-        bot_user = self.bot.user
-        bot_member = ctx.guild.get_member(bot_user.id) if ctx.guild and bot_user else None
-        if bot_member is None:
-            return await ctx.response.send_message(
-                content='Não foi possível validar as permissões do bot neste servidor.',
-                ephemeral=True,
-            )
-
-        channel_permissions = canal.permissions_for(bot_member)
-        if not (channel_permissions.view_channel and channel_permissions.send_messages):
-            return await ctx.response.send_message(
-                content=(
-                    'Não posso enviar mensagens nesse canal. '
-                    'Garanta as permissões de visualizar e enviar mensagens antes de salvar.'
-                ),
-                ephemeral=True,
-            )
-
-        updated = setBirthdayMessageChannelId(ctx.guild_id, canal.id)
-        if not updated:
-            return await ctx.response.send_message(
-                content='Não foi possível salvar o canal de aniversário.',
-                ephemeral=True,
-            )
-
-        await ctx.response.send_message(
-            content=(
-                "Canal de aniversário atualizado com sucesso:\n"
-                f"- {canal.mention} (`{canal.id}`)"
-            ),
+        # Moved to the Coddy site (API: permission check + Activity audit).
+        return await ctx.response.send_message(
+            content=await moved_to_panel_message(ctx.guild_id, 'O canal de aniversário', 'channels'),
             ephemeral=True,
         )
 
@@ -1286,39 +1214,11 @@ class AdminCog(commands.Cog):
         canal_aviso: discord.TextChannel | None = None,
         mensagens: str | None = None,
     ):
-        if not self._staff_guard(ctx):
-            return await ctx.response.send_message(
-                content='Você não tem permissão para alterar essa configuração.',
-                ephemeral=True,
-            )
-
-        parsed_messages = None
-        if mensagens is not None:
-            try:
-                payload = json.loads(mensagens)
-                if not isinstance(payload, list):
-                    raise ValueError
-                parsed_messages = [str(item).strip() for item in payload if str(item).strip()]
-            except Exception:
-                return await ctx.response.send_message(
-                    content='Formato inválido em `mensagens`. Use JSON com lista de textos.',
-                    ephemeral=True,
-                )
-
-        updated = setBumpWarningConfig(
-            ctx.guild_id,
-            enabled=ativado,
-            disboard_channel_id=canal_disboard.id if canal_disboard else None,
-            target_channel_id=canal_aviso.id if canal_aviso else None,
-            messages=parsed_messages,
+        # Moved to the Coddy site (API: permission check + Activity audit).
+        return await ctx.response.send_message(
+            content=await moved_to_panel_message(ctx.guild_id, 'O aviso do Bump', 'bump'),
+            ephemeral=True,
         )
-        if not updated:
-            return await ctx.response.send_message(
-                content='Não foi possível salvar a configuração de aviso de bump.',
-                ephemeral=True,
-            )
-
-        await ctx.response.send_message(content="✅ Configuração de aviso de bump atualizada.", ephemeral=True)
 
     @bump.command(name="setar_reward", description="Configura apenas as moedas por bump individual")
     @app_commands.describe(
@@ -1331,25 +1231,11 @@ class AdminCog(commands.Cog):
         ativado: bool,
         moedas: app_commands.Range[int, 0, 100000],
     ):
-        if not self._staff_guard(ctx):
-            return await ctx.response.send_message(
-                content='Você não tem permissão para alterar essa configuração.',
-                ephemeral=True,
-            )
-
-        updated = set_bump_reward_economy_config(
-            ctx.guild_id,
-            enabled=ativado,
-            points=int(moedas),
+        # Moved to the Coddy site (API: permission check + Activity audit).
+        return await ctx.response.send_message(
+            content=await moved_to_panel_message(ctx.guild_id, 'A recompensa do Bump', 'bump'),
+            ephemeral=True,
         )
-
-        if not updated:
-            return await ctx.response.send_message(
-                content='Não foi possível salvar a configuração de moedas por bump.',
-                ephemeral=True,
-            )
-
-        await ctx.response.send_message(content="✅ Configuração de moedas por bump atualizada.", ephemeral=True)
 
     @bump.command(name="setar_mensal", description="Configura premiação mensal para top 3 bumpers")
     @app_commands.describe(
@@ -1376,27 +1262,11 @@ class AdminCog(commands.Cog):
         moedas_2: app_commands.Range[int, 0, 100000] = 0,
         moedas_3: app_commands.Range[int, 0, 100000] = 0,
     ):
-        if not self._staff_guard(ctx):
-            return await ctx.response.send_message(
-                content='Você não tem permissão para alterar essa configuração.',
-                ephemeral=True,
-            )
-
-        updated = setBumpMonthlyRewardConfig(
-            ctx.guild_id,
-            enabled=ativado,
-            disboard_channel_id=canal_disboard.id if canal_disboard else None,
-            reward_role_id=cargo_temporario.id if cargo_temporario else None,
-            reward_days=[int(dias_1), int(dias_2), int(dias_3)],
-            reward_coins=[int(moedas_1), int(moedas_2), int(moedas_3)],
+        # Moved to the Coddy site (API: permission check + Activity audit).
+        return await ctx.response.send_message(
+            content=await moved_to_panel_message(ctx.guild_id, 'O ranking mensal do Bump', 'bump'),
+            ephemeral=True,
         )
-        if not updated:
-            return await ctx.response.send_message(
-                content='Não foi possível salvar a configuração de premiação mensal de bump.',
-                ephemeral=True,
-            )
-
-        await ctx.response.send_message(content="✅ Configuração de premiação mensal de bump atualizada.", ephemeral=True)
 
     @cargos.command(name="setar", description="Define um cargo base da portaria")
     @app_commands.describe(
@@ -1497,117 +1367,9 @@ class AdminCog(commands.Cog):
         modo: app_commands.Choice[str],
         cargos: str | None = None,
     ):
-        if not self._staff_guard(ctx):
-            return await ctx.response.send_message(
-                content='Você não tem permissão para alterar essa configuração.',
-                ephemeral=True,
-            )
-
-        if ctx.guild is None:
-            return await ctx.response.send_message(
-                content='Esse comando só pode ser usado dentro de um servidor.',
-                ephemeral=True,
-            )
-
-        selected_mode = modo.value
-        parsed_roles, invalid_references = _parse_role_references(ctx.guild, cargos or "")
-        has_role_input = bool((cargos or "").strip())
-        should_change_roles = bool(parsed_roles)
-        if has_role_input and not parsed_roles:
-            invalid_note = (
-                f"\n- Referências inválidas: {', '.join(f'`{item}`' for item in invalid_references[:10])}"
-                if invalid_references
-                else ""
-            )
-            return await ctx.response.send_message(
-                content=(
-                    "Informe pelo menos um cargo válido em `cargos` "
-                    "(menções como `@Cargo` ou IDs numéricos)."
-                    + invalid_note
-                ),
-                ephemeral=True,
-            )
-
-        config = getAutoJoinRolesConfig(ctx.guild_id)
-        current_role_ids = set(config.get("roleIds") or [])
-        staff_role_ids = set(getStaffRoleIds(ctx.guild_id))
-        bot_user = self.bot.user
-        bot_member = ctx.guild.me or ctx.guild.get_member(bot_user.id if bot_user else 0)
-        can_manage_roles = bool(bot_member and bot_member.guild_permissions.manage_roles)
-
-        if should_change_roles and selected_mode in ("adicionar", "setar") and not can_manage_roles:
-            return await ctx.response.send_message(
-                content='Não foi possível configurar: o bot não tem permissão para gerenciar cargos.',
-                ephemeral=True,
-            )
-
-        valid_role_ids: list[int] = []
-        skipped_reasons: list[str] = []
-        for role in parsed_roles:
-            if selected_mode in ("adicionar", "setar"):
-                if role.is_default():
-                    skipped_reasons.append(f"{role.mention}: @everyone não pode ser auto-cargo")
-                    continue
-                if role.managed or role >= bot_member.top_role:
-                    skipped_reasons.append(f"{role.mention}: não atribuível pelo bot")
-                    continue
-                if role.id in staff_role_ids:
-                    skipped_reasons.append(f"{role.mention}: cargo de staff")
-                    continue
-                if _has_sensitive_permissions(role):
-                    skipped_reasons.append(f"{role.mention}: permissões sensíveis/admin")
-                    continue
-            valid_role_ids.append(role.id)
-
-        if should_change_roles and not valid_role_ids and selected_mode in ("adicionar", "setar"):
-            return await ctx.response.send_message(
-                content=(
-                    "Nenhum dos cargos informados pôde ser usado na configuração.\n"
-                    f"- Detalhes: {'; '.join(skipped_reasons[:8])}"
-                ),
-                ephemeral=True,
-            )
-
-        updated_role_ids = set(current_role_ids)
-        added_role_ids: set[int] = set()
-        removed_role_ids: set[int] = set()
-        selected_ids = set(valid_role_ids)
-
-        if selected_mode == "adicionar" and should_change_roles:
-            added_role_ids = selected_ids - updated_role_ids
-            updated_role_ids.update(selected_ids)
-        elif selected_mode == "remover" and should_change_roles:
-            removed_role_ids = updated_role_ids.intersection(selected_ids)
-            updated_role_ids.difference_update(selected_ids)
-        elif selected_mode == "setar" and should_change_roles:
-            added_role_ids = selected_ids - updated_role_ids
-            removed_role_ids = updated_role_ids - selected_ids
-            updated_role_ids = selected_ids
-
-        updated = setAutoJoinRolesConfig(ctx.guild_id, enabled=ativado, role_ids=sorted(updated_role_ids))
-        if not updated:
-            return await ctx.response.send_message(
-                content='Não foi possível salvar a configuração de auto-cargos.',
-                ephemeral=True,
-            )
-
-        ignored_parts: list[str] = []
-        if invalid_references:
-            ignored_parts.append(
-                "referências inválidas: " + ", ".join(f"`{item}`" for item in invalid_references[:10])
-            )
-        if skipped_reasons:
-            ignored_parts.append("cargos ignorados: " + "; ".join(skipped_reasons[:8]))
-        ignored_text = f"\n- **Ignorados**: {' | '.join(ignored_parts)}" if ignored_parts else ""
-        await ctx.response.send_message(
-            content=(
-                "✅ Configuração de auto-cargos atualizada.\n"
-                f"- **Status**: {'ativado' if ativado else 'desativado'}\n"
-                f"- **Modo**: {selected_mode}\n"
-                f"- **Adicionados**: {len(added_role_ids)}\n"
-                f"- **Removidos**: {len(removed_role_ids)}\n"
-                f"- **Total configurado**: {len(updated_role_ids)}{ignored_text}"
-            ),
+        # Moved to the Coddy site (API: permission check + Activity audit).
+        return await ctx.response.send_message(
+            content=await moved_to_panel_message(ctx.guild_id, 'Os cargos automáticos', 'cargos-automaticos'),
             ephemeral=True,
         )
 
