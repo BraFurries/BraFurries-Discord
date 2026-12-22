@@ -18,6 +18,8 @@ The following **names only** replace IDs formerly embedded in runtime source. Va
 
 `settings.py` also supports optional `DISCORD_GUILD_ID`, `DISCORD_ADMINS` (comma-separated), `DISCORD_VIP_ROLES_ID` (comma-separated), legacy role/channel IDs and `TELEGRAM_ADMIN` / `INSTAGRAM_TOKEN` from the environment. The active runtime consumers verified during sanitization use only `BOT_NAME`, `DISCORD_BOT_PREFIX` and `DISCORD_INTENTS`; these interfaces were not removed.
 
+Gateway intents come from `core/discord_intents.py` (`DISCORD_INTENTS` is kept only for compatibility). `CODDY_PRESENCE_INTENT` (optional, default `true`) set to `false` stops requesting the privileged Presence intent; game-time records and "jogos em alta" then stop receiving updates. Use it if Discord does not approve the intent during verification.
+
 ## Operational boundary
 
 1. **No production change is authorized by this document.** Do not retrieve or print the historic values in automation, logs, issues or PRs. Read-only access to the historical archive must remain restricted.
