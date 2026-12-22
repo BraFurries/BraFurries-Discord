@@ -19,7 +19,6 @@ from discord.ext import commands
 
 from core.database import (
     adjust_user_economy_balance,
-    create_community_store_item,
     fetch_community_store_items,
     get_community_store_item,
     ensure_service_inventory_available,
@@ -28,10 +27,8 @@ from core.database import (
     mark_service_inventory_usage,
     restore_service_inventory_usage,
     purchase_community_store_item,
-    set_user_economy_balance,
     transfer_user_economy_balance,
     get_economy_config,
-    update_community_store_item,
 )
 
 from core.service_commands import (
@@ -47,6 +44,7 @@ from core.database import (
 )
 from core.economy_settings import get_economy_settings
 from core.notifications import notify_owner_and_user
+from core.panel_links import moved_to_panel_message
 
 
 BETTING_EMOJIS = ["🍒", "🍋", "🍉", "⭐", "💎", "🍀", "🎲", "🍇", "🍓", "🍍"]
@@ -1926,48 +1924,11 @@ class EconomyAdminCog(EconomyErrorNotifier, commands.GroupCog, name="admin-eco")
         valor: int,
         operacao: Literal["definir", "adicionar"] = "definir",
     ):
-        if interaction.guild is None:
-            await interaction.response.send_message(
-                "Este comando só pode ser usado dentro de um servidor.",
-                ephemeral=True,
-            )
-            return
-
-        if valor < 0:
-            await interaction.response.send_message(
-                "Informe um valor maior ou igual a zero.",
-                ephemeral=True,
-            )
-            return
-
-        await interaction.response.defer(ephemeral=True)
-        try:
-            if operacao == "adicionar":
-                novo_saldo = adjust_user_economy_balance(interaction.guild.id, membro, valor)
-                feedback = (
-                    f"Saldo atualizado! {membro.mention} recebeu {_coins(interaction.guild.id, valor)} e agora possui "
-                    f"{_coins(interaction.guild.id, novo_saldo)}."
-                )
-            else:
-                novo_saldo = set_user_economy_balance(interaction.guild.id, membro, valor)
-                feedback = (
-                    f"Saldo definido! {membro.mention} agora possui exatamente {_coins(interaction.guild.id, novo_saldo)}."
-                )
-        except ValueError as error:
-            await self._notify_economy_error(
-                interaction,
-                error,
-                use_followup=True,
-                command_params={
-                    "membro": membro.id,
-                    "valor": valor,
-                    "operacao": operacao,
-                },
-                user_message=str(error),
-            )
-            return
-
-        await interaction.followup.send(feedback, ephemeral=True)
+        # Moved to the Coddy site (API: permission check + Activity audit).
+        return await interaction.response.send_message(
+            content=await moved_to_panel_message(interaction.guild_id, 'O saldo dos membros', 'economy'),
+            ephemeral=True,
+        )
 
     @app_commands.command(
         name="loja-adicionar",
@@ -1997,91 +1958,9 @@ class EconomyAdminCog(EconomyErrorNotifier, commands.GroupCog, name="admin-eco")
         duracao_servico: Optional[int] = None,
         vendedor: Optional[Member] = None,
     ):
-        if interaction.guild is None:
-            await interaction.response.send_message(
-                "Este comando só pode ser usado dentro de um servidor.",
-                ephemeral=True,
-            )
-            return
-
-        if servico and vendedor is not None:
-            await interaction.response.send_message(
-                "Serviços não possuem vendedor específico.",
-                ephemeral=True,
-            )
-            return
-
-        if servico and (duracao_servico is None or duracao_servico <= 0):
-            await interaction.response.send_message(
-                "Informe a duração do serviço em segundos ao cadastrar um serviço.",
-                ephemeral=True,
-            )
-            return
-
-        await interaction.response.defer(ephemeral=True)
-
-        try:
-            item = create_community_store_item(
-                interaction.guild.id,
-                item_name=nome,
-                item_price=preco,
-                quantity_total=quantidade,
-                quantity_available=quantidade_disponivel,
-                allow_multiple=permitir_multiplos,
-                is_service=servico,
-                duration=duracao_servico,
-                owner=vendedor,
-            )
-        except ValueError as error:
-            await self._notify_economy_error(
-                interaction,
-                error,
-                use_followup=True,
-                command_params={
-                    "nome": nome,
-                    "preco": preco,
-                    "quantidade": quantidade,
-                    "quantidade_disponivel": quantidade_disponivel,
-                    "permitir_multiplos": permitir_multiplos,
-                    "servico": servico,
-                    "duracao_servico": duracao_servico,
-                    "vendedor": vendedor.id if vendedor else None,
-                },
-                user_message=str(error),
-            )
-            return
-
-        detalhes = [f"Preço: {_coins(interaction.guild.id, item['item_price'])}"]
-        if item["is_service"]:
-            detalhes.append("Tipo: Serviço comunitário")
-            if item.get("duration"):
-                detalhes.append(
-                    "Duração após uso: "
-                    + format_duration_seconds(int(item["duration"]))
-                )
-        else:
-            total = item.get("quantity_total")
-            available = item.get("quantity_available")
-            if total is None:
-                if available is None:
-                    detalhes.append("Quantidade disponível: Ilimitada")
-                else:
-                    detalhes.append(f"Quantidade disponível: {int(available)}")
-            else:
-                detalhes.append(
-                    f"Quantidade total: {int(total)} (disponível: {int(available or 0)})"
-                )
-            detalhes.append(
-                "Permite múltiplas unidades"
-                if item["allow_multiple"]
-                else "Apenas uma por usuário"
-            )
-
-        await interaction.followup.send(
-            (
-                f"Item **{item['item_name']}** adicionado com sucesso à loja (ID `{item['id']}`).\n"
-                + "\n".join(detalhes)
-            ),
+        # Moved to the Coddy site (API: permission check + Activity audit).
+        return await interaction.response.send_message(
+            content=await moved_to_panel_message(interaction.guild_id, 'A loja', 'economy'),
             ephemeral=True,
         )
 
@@ -2115,92 +1994,9 @@ class EconomyAdminCog(EconomyErrorNotifier, commands.GroupCog, name="admin-eco")
         vendedor: Optional[Member] = None,
         remover_vendedor: bool = False,
     ):
-        if interaction.guild is None:
-            await interaction.response.send_message(
-                "Este comando só pode ser usado dentro de um servidor.",
-                ephemeral=True,
-            )
-            return
-
-        if remover_vendedor and vendedor is not None:
-            await interaction.response.send_message(
-                "Informe apenas vendedor ou remover_vendedor, não ambos.",
-                ephemeral=True,
-            )
-            return
-
-        if servico and vendedor is not None:
-            await interaction.response.send_message(
-                "Serviços não podem ter vendedor associado.",
-                ephemeral=True,
-            )
-            return
-
-        await interaction.response.defer(ephemeral=True)
-
-        try:
-            item = update_community_store_item(
-                interaction.guild.id,
-                item_id,
-                item_name=nome,
-                item_price=preco,
-                quantity_total=quantidade,
-                allow_multiple=permitir_multiplos,
-                is_service=servico,
-                duration=duracao_servico,
-                owner=(False if remover_vendedor or servico else vendedor),
-            )
-        except ValueError as error:
-            await self._notify_economy_error(
-                interaction,
-                error,
-                use_followup=True,
-                command_params={
-                    "item_id": item_id,
-                    "nome": nome,
-                    "preco": preco,
-                    "quantidade": quantidade,
-                    "permitir_multiplos": permitir_multiplos,
-                    "servico": servico,
-                    "duracao_servico": duracao_servico,
-                    "vendedor": vendedor.id if vendedor else None,
-                    "remover_vendedor": remover_vendedor,
-                },
-                user_message=str(error),
-            )
-            return
-
-        detalhes = [f"Preço: {_coins(interaction.guild.id, item['item_price'])}"]
-        if item["is_service"]:
-            detalhes.append("Tipo: Serviço comunitário")
-            if item.get("duration"):
-                detalhes.append(
-                    "Duração após uso: "
-                    + format_duration_seconds(int(item["duration"]))
-                )
-        else:
-            total = item.get("quantity_total")
-            available = item.get("quantity_available")
-            if total is None:
-                if available is None:
-                    detalhes.append("Quantidade disponível: Ilimitada")
-                else:
-                    detalhes.append(f"Quantidade disponível: {int(available)}")
-            else:
-                detalhes.append(
-                    f"Quantidade total: {int(total)} (disponível: {int(available or 0)})"
-                )
-            detalhes.append(
-                "Permite múltiplas unidades"
-                if item["allow_multiple"]
-                else "Apenas uma por usuário"
-            )
-
-        await interaction.followup.send(
-            (
-                f"Item **{item['item_name']}** atualizado com sucesso!\n"
-                + "\n".join(detalhes)
-            ),
+        # Moved to the Coddy site (API: permission check + Activity audit).
+        return await interaction.response.send_message(
+            content=await moved_to_panel_message(interaction.guild_id, 'A loja', 'economy'),
             ephemeral=True,
         )
 
