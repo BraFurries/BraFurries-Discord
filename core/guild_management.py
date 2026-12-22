@@ -43,6 +43,16 @@ def _published_portaria_button_label(message: discord.Message, flow_id: int) -> 
     return labels[0] if len(labels) == 1 else None
 
 
+def _role_is_sensitive(role: Any) -> bool:
+    from core.auto_join_roles import is_sensitive
+
+    try:
+        return bool(is_sensitive(role))
+    except AttributeError:
+        # Roles without a permission set cannot grant anything sensitive.
+        return False
+
+
 def can_manage_guild(guild: discord.Guild, user_id: int) -> bool:
     member = guild.get_member(user_id)
     if member is None:
@@ -55,7 +65,7 @@ def can_manage_guild(guild: discord.Guild, user_id: int) -> bool:
     )
 
 
-def build_guild_resources(guild: discord.Guild) -> dict[str, Any]:
+def build_guild_resources(guild: discord.Guild, actor_id: int | None = None) -> dict[str, Any]:
     bot_member = guild.me
     bot_permissions = getattr(bot_member, "guild_permissions", None)
     can_manage_channels = bool(getattr(bot_permissions, "manage_channels", False))
@@ -90,9 +100,24 @@ def build_guild_resources(guild: discord.Guild) -> dict[str, Any]:
                 and role != guild.default_role
                 and role.position < bot_top_position
             ),
+            # Administrative permissions: linkable only with admin/owner confirmation.
+            "sensitive": _role_is_sensitive(role),
         }
         for role in roles
     ]
+    if actor_id is not None:
+        # Discord hierarchy of the person asking: only roles strictly below
+        # their top role (the guild owner is not limited by hierarchy).
+        actor = guild.get_member(int(actor_id))
+        actor_is_owner = int(getattr(guild, "owner_id", 0) or 0) == int(actor_id)
+        actor_top = getattr(actor, "top_role", None) if actor is not None else None
+        by_id = {str(role.id): role for role in roles}
+        for item in role_resources:
+            role = by_id.get(item["id"])
+            item["editableByActor"] = bool(
+                actor is not None and role is not None
+                and (actor_is_owner or (actor_top is not None and actor_top > role))
+            )
     # discord.py guarantees by_category() follows the official Discord UI
     # order, including uncategorized channels first and channels within each
     # category in their displayed order. Preserve that order end-to-end so

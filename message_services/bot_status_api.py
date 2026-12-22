@@ -12,6 +12,7 @@ from collections.abc import Callable
 
 from aiohttp import web
 from aiohttp.abc import AbstractAccessLogger
+import aiohttp
 import discord
 
 from core.bot_status import BotStatusSnapshot, build_status_payload
@@ -19,6 +20,7 @@ from core.backup_runtime import BackupBusyError, BackupRestoreEngine
 from core.theme_runtime import ThemeRuntime
 from core.guild_management import apply_guild_operation, build_guild_resources, build_structure_preview, can_manage_guild
 from core.bulk_role_assignment import BulkRolePreviewError, build_bulk_role_preview
+from core.team_role_holders import RoleHoldersError, build_role_holders
 from core.role_tool_runtime import RoleToolRuntime, RoleToolRuntimeError
 from core.role_migration import build_role_migration_preview
 from core.channel_permission_copy import (
@@ -32,6 +34,9 @@ from core.log_types import DEFAULT_LOG_TYPES, LEGACY_CALL_LOG_TYPES, LOG_TYPE_LA
 from core.recent_logs import RecentLogBufferHandler
 from core.runtime_metrics import RuntimeMetrics, RuntimeMetricsProvider
 from core.xp_runtime_control import refresh_xp_runtime, simulate_xp_runtime
+from core.guild_webhooks import (
+    create_webhook, delete_webhook, edit_webhook_message, list_webhooks, read_webhook_message, send_webhook_message,
+)
 from core.coddy_web_operations import apply_presence, read_live_presence, writable_destinations, send_message
 from schemas.models.bot import MyBot
 
@@ -265,6 +270,69 @@ class BotStatusApi:
             # The API must not replay after an ambiguous Discord failure.
             return web.json_response({"error": "discord_send_uncertain"}, status=503)
 
+    async def _run_webhook_operation(self, request: web.Request, operation) -> web.Response:
+        if not self.token:
+            return web.json_response({'error': 'operation_auth_not_configured'}, status=503)
+        guild, error = self._authorized_guild(request)
+        if error is not None:
+            return error
+        try:
+            return web.json_response(await operation(guild, int(request.match_info['discord_user_id'])))
+        except PermissionError as exc:
+            return web.json_response({'error': str(exc)}, status=403)
+        except LookupError as exc:
+            return web.json_response({'error': str(exc)}, status=404)
+        except (ValueError, TypeError) as exc:
+            code = str(exc) if str(exc).startswith('invalid_') else 'invalid_message'
+            return web.json_response({'error': code}, status=422)
+        except discord.Forbidden:
+            return web.json_response({'error': 'bot_missing_manage_webhooks'}, status=403)
+        except discord.NotFound:
+            return web.json_response({'error': 'webhook_not_found'}, status=404)
+        except discord.HTTPException as exc:
+            if exc.code == 30007:
+                return web.json_response({'error': 'channel_webhook_limit'}, status=409)
+            if exc.status == 429:
+                return web.json_response({'error': 'discord_rate_limited'}, status=409)
+            if 400 <= exc.status < 500:
+                return web.json_response({'error': 'discord_rejected'}, status=422)
+            # The effect may already exist: the API must never replay it.
+            return web.json_response({'error': 'discord_uncertain'}, status=503)
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
+            return web.json_response({'error': 'discord_uncertain'}, status=503)
+
+    async def _handle_webhook_list(self, request: web.Request) -> web.Response:
+        return await self._run_webhook_operation(
+            request, lambda guild, actor_id: list_webhooks(self.bot, guild, actor_id))
+
+    async def _handle_webhook_create(self, request: web.Request) -> web.Response:
+        async def operation(guild, actor_id):
+            return await create_webhook(guild, actor_id, await request.json())
+        return await self._run_webhook_operation(request, operation)
+
+    async def _handle_webhook_delete(self, request: web.Request) -> web.Response:
+        return await self._run_webhook_operation(
+            request, lambda guild, actor_id: delete_webhook(
+                self.bot, guild, actor_id, request.match_info['webhook_id']))
+
+    async def _handle_webhook_send(self, request: web.Request) -> web.Response:
+        async def operation(guild, actor_id):
+            return await send_webhook_message(
+                self.bot, guild, actor_id, request.match_info['webhook_id'], await request.json())
+        return await self._run_webhook_operation(request, operation)
+
+    async def _handle_webhook_message_read(self, request: web.Request) -> web.Response:
+        return await self._run_webhook_operation(
+            request, lambda guild, actor_id: read_webhook_message(
+                self.bot, guild, actor_id, request.match_info['channel_id'], request.match_info['message_id']))
+
+    async def _handle_webhook_message_edit(self, request: web.Request) -> web.Response:
+        async def operation(guild, actor_id):
+            return await edit_webhook_message(
+                self.bot, guild, actor_id, request.match_info['channel_id'],
+                request.match_info['message_id'], await request.json())
+        return await self._run_webhook_operation(request, operation)
+
     async def _handle_managed_guilds(self, request: web.Request) -> web.Response:
         if not bool(self._initialized_getter()) or not self.bot.is_ready():
             return web.json_response({'error': 'bot_not_ready'}, status=503)
@@ -360,7 +428,8 @@ class BotStatusApi:
         guild, error = self._authorized_guild(request)
         if error is not None:
             return error
-        return web.json_response(build_guild_resources(guild))
+        actor_id = int(request.match_info['discord_user_id'])
+        return web.json_response(build_guild_resources(guild, actor_id))
 
     async def _handle_role_tool_access(self, request: web.Request) -> web.Response:
         if not self.token:
@@ -431,6 +500,35 @@ class BotStatusApi:
         except (ValueError, KeyError, TypeError):
             return web.json_response({'error': 'invalid_role_preview_request'}, status=422)
         return web.json_response(preview)
+
+    async def _handle_role_holders(self, request: web.Request) -> web.Response:
+        # Read-only divergence source for linked team roles; same internal auth
+        # and fail-closed member cache as the bulk role preview.
+        if not self.token:
+            return web.json_response({'error': 'operation_auth_not_configured'}, status=503)
+        guild, error = self._authorized_guild(request)
+        if error is not None:
+            return error
+        try:
+            role_id = int(request.match_info['role_id'])
+            if role_id <= 0:
+                raise ValueError('invalid_identifier')
+            try:
+                result = build_role_holders(guild, role_id)
+            except RoleHoldersError as exc:
+                if exc.code != 'member_cache_incomplete':
+                    raise
+                try:
+                    await asyncio.wait_for(guild.chunk(cache=True), timeout=20)
+                except (asyncio.TimeoutError, discord.ClientException, discord.HTTPException):
+                    return web.json_response({'error': 'member_cache_unavailable'}, status=503)
+                result = build_role_holders(guild, role_id)
+        except RoleHoldersError as exc:
+            status = 404 if exc.code == 'role_not_found' else 503
+            return web.json_response({'error': exc.code}, status=status)
+        except (ValueError, KeyError, TypeError):
+            return web.json_response({'error': 'invalid_identifier'}, status=422)
+        return web.json_response(result)
 
     async def _handle_role_migration_preview(self, request: web.Request) -> web.Response:
         # Read-only preview with the same internal auth and fail-closed member
@@ -1421,6 +1519,7 @@ class BotStatusApi:
         app.router.add_get('/guilds/{guild_id}/resources/{discord_user_id}', self._handle_guild_resources)
         app.router.add_get('/guilds/{guild_id}/roles/{role_id}/bulk-preview/{discord_user_id}', self._handle_bulk_role_preview)
         app.router.add_get('/guilds/{guild_id}/roles/migration-preview/{source_role_id}/{target_role_id}/{discord_user_id}', self._handle_role_migration_preview)
+        app.router.add_get('/guilds/{guild_id}/roles/{role_id}/holders/{discord_user_id}', self._handle_role_holders)
         app.router.add_get('/guilds/{guild_id}/role-tools/access/{discord_user_id}', self._handle_role_tool_access)
         app.router.add_post('/guilds/{guild_id}/role-tools/{operation_id}/dispatch/{discord_user_id}', self._handle_role_tool_dispatch)
         app.router.add_post('/guilds/{guild_id}/structure-preview/{discord_user_id}', self._handle_structure_preview)
@@ -1446,6 +1545,12 @@ class BotStatusApi:
         app.router.add_post('/guilds/{guild_id}/themes/applications/{application_id}/restore/{discord_user_id}', self._handle_theme_restore_dispatch)
         app.router.add_post('/guilds/{guild_id}/partners/sync', self._handle_partner_sync)
         app.router.add_post('/guilds/{guild_id}/partners/publish', self._handle_partner_publish)
+        app.router.add_get('/guilds/{guild_id}/webhooks/{discord_user_id}', self._handle_webhook_list)
+        app.router.add_post('/guilds/{guild_id}/webhooks/{discord_user_id}', self._handle_webhook_create)
+        app.router.add_delete('/guilds/{guild_id}/webhooks/{webhook_id}/{discord_user_id}', self._handle_webhook_delete)
+        app.router.add_post('/guilds/{guild_id}/webhooks/{webhook_id}/messages/{discord_user_id}', self._handle_webhook_send)
+        app.router.add_get('/guilds/{guild_id}/webhook-messages/{channel_id}/{message_id}/{discord_user_id}', self._handle_webhook_message_read)
+        app.router.add_put('/guilds/{guild_id}/webhook-messages/{channel_id}/{message_id}/{discord_user_id}', self._handle_webhook_message_edit)
         app.router.add_get('/logs', self._handle_logs)
         app.router.add_get('/admin-stream', self._handle_admin_stream)
 

@@ -2778,11 +2778,18 @@ def transfer_user_economy_balance(
     origin: Union[discord.Member, discord.User],
     destination: Union[discord.Member, discord.User],
     amount: int,
+    tax: int = 0,
 ) -> tuple[int, int]:
-    """Transfer ``amount`` coins from ``origin`` to ``destination``."""
+    """Transfer ``amount`` coins from ``origin`` to ``destination``.
+
+    ``tax`` coins are withheld: the origin pays ``amount`` and the destination
+    receives ``amount - tax`` (the guild's transfer tax).
+    """
 
     if amount <= 0:
         raise ValueError("Informe um valor maior que zero.")
+    if tax < 0 or tax > amount:
+        raise ValueError("Taxa de transferência inválida.")
 
     origin_id = includeUser(origin, guild_id)
     destination_id = includeUser(destination, guild_id)
@@ -2803,7 +2810,7 @@ def transfer_user_economy_balance(
             raise ValueError("Saldo insuficiente para realizar a transferência.")
 
         new_origin_balance = origin_balance - amount
-        new_destination_balance = int(destination_entry["bank_balance"] or 0) + amount
+        new_destination_balance = int(destination_entry["bank_balance"] or 0) + amount - tax
 
         cursor.execute(
             "UPDATE user_economy SET bank_balance = %s WHERE id = %s",
@@ -3131,6 +3138,10 @@ def set_bump_reward_economy_config(
 def get_bump_reward_points(guild_id: int) -> int:
     """Return the amount of coins configured for bump rewards."""
 
+    from core.economy_settings import is_economy_enabled
+
+    if not is_economy_enabled(guild_id):
+        return 0
     return int(get_bump_reward_economy_config(guild_id).get("points") or 0)
 
 
@@ -3141,6 +3152,11 @@ def get_birthday_reward_points(guild_id: int) -> int:
     """
 
     default_points = 0
+
+    from core.economy_settings import is_economy_enabled
+
+    if not is_economy_enabled(guild_id):
+        return default_points
 
     try:
         with pooled_connection() as cursor:
@@ -3177,6 +3193,148 @@ def award_bump_reward(guild_id: int, user: Union[discord.Member, discord.User]) 
     return adjust_user_economy_balance(guild_id, user, bump_points)
 
 
+def is_store_service_supported(item: Mapping[str, Any]) -> bool:
+    """A service item can be sold when Coddy knows how to deliver it."""
+
+    if item.get("service_type") == "TEMPORARY_ROLE":
+        return bool(item.get("service_role_id")) and bool(item.get("service_guild_id"))
+    return has_service_command(int(item["id"]))
+
+
+def reward_message_activity(
+    guild_id: int,
+    member: Union[discord.Member, discord.User],
+    *,
+    coins: int,
+    daily_cap: int,
+    cooldown_seconds: int,
+    reward_date: date,
+) -> int:
+    """Credit coins for a chat message, respecting the daily cap and cooldown.
+
+    The day row is locked so concurrent messages never exceed the cap.
+    Returns the coins credited (0 when capped or still cooling down).
+    """
+
+    if coins <= 0 or daily_cap <= 0:
+        return 0
+    user_id = includeUser(member, guild_id)
+    with pooled_connection() as cursor:
+        cursor.execute(
+            """
+            INSERT INTO economy_message_reward_days
+              (guild_id, discord_user_id, reward_date, points_earned, messages_rewarded, last_reward_at)
+            VALUES (%s, %s, %s, 0, 0, UTC_TIMESTAMP(6))
+            ON DUPLICATE KEY UPDATE guild_id = guild_id
+            """,
+            (guild_id, member.id, reward_date),
+        )
+        cursor.execute(
+            """
+            SELECT points_earned, messages_rewarded,
+                   last_reward_at > UTC_TIMESTAMP(6) - INTERVAL %s SECOND AS cooling_down
+            FROM economy_message_reward_days
+            WHERE guild_id = %s AND discord_user_id = %s AND reward_date = %s
+            FOR UPDATE
+            """,
+            (max(0, int(cooldown_seconds)), guild_id, member.id, reward_date),
+        )
+        row = cursor.fetchone() or {}
+        earned = int(row.get("points_earned") or 0)
+        if int(row.get("messages_rewarded") or 0) > 0 and int(row.get("cooling_down") or 0):
+            return 0
+        credit = min(int(coins), int(daily_cap) - earned)
+        if credit <= 0:
+            return 0
+        cursor.execute(
+            """
+            UPDATE economy_message_reward_days
+            SET points_earned = points_earned + %s, messages_rewarded = messages_rewarded + 1,
+                last_reward_at = UTC_TIMESTAMP(6)
+            WHERE guild_id = %s AND discord_user_id = %s AND reward_date = %s
+            """,
+            (credit, guild_id, member.id, reward_date),
+        )
+        _adjust_user_balance_by_user_id(cursor, guild_id, user_id, credit)
+        return credit
+
+
+def prune_message_reward_days(before: date) -> int:
+    """Delete daily message counters older than ``before``."""
+
+    with pooled_connection() as cursor:
+        cursor.execute(
+            "DELETE FROM economy_message_reward_days WHERE reward_date < %s LIMIT 5000",
+            (before,),
+        )
+        return int(cursor.rowcount or 0)
+
+
+def grant_store_temporary_role(
+    *,
+    guild_id: int,
+    buyer: Union[discord.Member, discord.User],
+    role_id: int,
+    duration_seconds: int,
+    item_name: str,
+) -> dict:
+    """Grant (or extend) a temporary role bought in the store.
+
+    Recorded as a MANUAL grant in user_temp_roles on behalf of the buyer, so
+    the existing reconciler applies it now and removes it when it expires, and
+    staff can see or cancel it in the temporary roles panel.
+    """
+
+    if duration_seconds <= 0:
+        raise ValueError("Duração inválida para o cargo da loja.")
+    buyer_user_id = includeUser(buyer, guild_id)
+    reason = f"Compra na loja do Coddy: {item_name}".strip()[:200]
+    with pooled_connection() as cursor:
+        community_id = _get_community_id(cursor, guild_id)
+        cursor.execute(
+            """
+            SELECT id FROM user_temp_roles
+            WHERE community_id = %s AND guild_id = %s AND active_discord_user_id = %s AND role_id = %s
+            FOR UPDATE
+            """,
+            (community_id, guild_id, buyer.id, role_id),
+        )
+        existing = cursor.fetchone()
+        if existing:
+            cursor.execute(
+                """
+                UPDATE user_temp_roles
+                SET expiring_date = GREATEST(expiring_date, UTC_TIMESTAMP(6)) + INTERVAL %s SECOND,
+                    updated_by_user_id = %s, reason = %s, sync_status = 'PENDING', version = version + 1
+                WHERE id = %s
+                """,
+                (int(duration_seconds), buyer_user_id, reason, existing["id"]),
+            )
+            grant_id = int(existing["id"])
+            extended = True
+        else:
+            cursor.execute(
+                """
+                INSERT INTO user_temp_roles
+                  (disc_community_id, disc_user_id, role_id, expiring_date, reason, community_id, guild_id,
+                   discord_user_id, grant_source, request_id, status, sync_status, created_by_user_id,
+                   updated_by_user_id)
+                SELECT cd.id, NULL, %s, UTC_TIMESTAMP(6) + INTERVAL %s SECOND, %s, %s, %s, %s, 'MANUAL',
+                       UUID(), 'ACTIVE', 'PENDING', %s, %s
+                FROM community_discord cd WHERE cd.community_id = %s AND cd.guild_id = %s
+                """,
+                (role_id, int(duration_seconds), reason, community_id, guild_id, buyer.id,
+                 buyer_user_id, buyer_user_id, community_id, guild_id),
+            )
+            if not cursor.rowcount:
+                raise ValueError("Servidor não vinculado à comunidade.")
+            grant_id = int(cursor.lastrowid)
+            extended = False
+        cursor.execute("SELECT expiring_date FROM user_temp_roles WHERE id = %s", (grant_id,))
+        row = cursor.fetchone() or {}
+    return {"id": grant_id, "extended": extended, "expires_at": row.get("expiring_date")}
+
+
 def fetch_community_store_items(guild_id: int) -> list[dict]:
     """Retorna todos os itens cadastrados na loja da comunidade."""
 
@@ -3194,10 +3352,16 @@ def fetch_community_store_items(guild_id: int) -> list[dict]:
                 cs.allow_multiple,
                 cs.is_service,
                 cs.duration,
+                cs.item_description,
+                cs.item_image_url,
+                cs.active,
+                cs.service_type,
+                cs.service_guild_id,
+                cs.service_role_id,
                 u.display_name AS owner_display_name
             FROM community_store AS cs
             LEFT JOIN users AS u ON u.id = cs.owner_user_id
-            WHERE cs.community_id = %s
+            WHERE cs.community_id = %s AND cs.archived_at IS NULL
             ORDER BY cs.id ASC
             """,
             (community_id,),
@@ -3207,6 +3371,7 @@ def fetch_community_store_items(guild_id: int) -> list[dict]:
     for row in rows:
         row["allow_multiple"] = bool(row["allow_multiple"])
         row["is_service"] = bool(row["is_service"])
+        row["active"] = bool(row.get("active", 1))
         duration_value = row.get("duration")
         row["duration"] = int(duration_value) if duration_value is not None else None
         if row["is_service"]:
@@ -3235,6 +3400,8 @@ def get_community_store_item(
 
     item["allow_multiple"] = bool(item["allow_multiple"])
     item["is_service"] = bool(item["is_service"])
+    item["active"] = bool(item.get("active", 1))
+    item["archived"] = item.get("archived_at") is not None
     duration_value = item.get("duration")
     item["duration"] = int(duration_value) if duration_value is not None else None
     if item["is_service"]:
@@ -3753,8 +3920,10 @@ def purchase_community_store_item(
             (community_id, item_id),
         )
         item = cursor.fetchone()
-        if not item:
+        if not item or item.get("archived_at") is not None:
             raise ValueError("Item não encontrado na loja da comunidade.")
+        if not bool(item.get("active", 1)):
+            raise ValueError("Este item não está à venda no momento.")
 
         is_service = bool(item["is_service"])
         allow_multiple = bool(item["allow_multiple"])
@@ -3775,7 +3944,7 @@ def purchase_community_store_item(
 
         if is_service:
             quantity = 1
-            if not has_service_command(int(item["id"])):
+            if not is_store_service_supported(item):
                 raise ValueError(
                     "Não há um serviço implementado para este item. A compra foi cancelada."
                 )
