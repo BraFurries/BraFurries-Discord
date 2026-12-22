@@ -54,17 +54,16 @@ from core.discord_runtime import (
     configure_discord_logging,
     run_discord_bot,
 )
-from settings import DISCORD_BOT_PREFIX, DISCORD_INTENTS
+from settings import DISCORD_BOT_PREFIX
+from core.discord_intents import build_intents
 
 logger = logging.getLogger(__name__)
 
 BIRTHDAY_REGEX = re.compile(r'(\d{1,2})(?:\s?(?:d[eo]|\/|\\|\.|-)\s?|\s?)(\d{1,2}|(?:janeiro|fevereiro|março|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro))(?:\s?(?:d[eo]|\/|\\|\.|-)\s?|\s?)(\d{2}|\d{4})')
 MONTHS = ['00','janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro']
 
-intents = discord.Intents.default()
-for DISCORD_INTENT in DISCORD_INTENTS:
-    setattr(intents, DISCORD_INTENT, True)
-bot = MyBot(config=None,command_prefix=DISCORD_BOT_PREFIX, intents=discord.Intents.all())
+intents = build_intents()
+bot = MyBot(config=None,command_prefix=DISCORD_BOT_PREFIX, intents=intents)
 bot.add_shutdown_callback(flush_xp_buffer_on_shutdown)
 bot.add_shutdown_callback(close_async_pool)
 levelConfig = None
