@@ -56,6 +56,7 @@ from core.discord_runtime import (
 )
 from settings import DISCORD_BOT_PREFIX
 from core.discord_intents import build_intents
+from core.guild_welcome import send_welcome as send_guild_welcome
 
 logger = logging.getLogger(__name__)
 
@@ -568,7 +569,7 @@ async def on_ready():
 @bot.event
 async def on_guild_join(guild: discord.Guild):
     try:
-        await observe_network_with_retry(
+        network = await observe_network_with_retry(
             _lifecycle_client(),
             guild,
             active=True,
@@ -577,6 +578,8 @@ async def on_guild_join(guild: discord.Guild):
         )
     except CommunityLifecycleApiError:
         _membership_recovery.mark_required(guild.id)
+        # Still introduce the site; the link falls back to the server list.
+        asyncio.create_task(send_guild_welcome(bot, guild))
         logger.exception(
             "Falha ao provisionar Community para guild %s; recovery agendado",
             guild.id,
@@ -593,6 +596,8 @@ async def on_guild_join(guild: discord.Guild):
 
     await _refresh_invite_cache_for_guild(guild)
     asyncio.create_task(_reconcile_one_guild_logged(guild, "GUILD_JOIN"))
+    asyncio.create_task(send_guild_welcome(
+        bot, guild, (network or {}).get("communityId") if isinstance(network, dict) else None))
 
 
 @bot.event
