@@ -1,4 +1,4 @@
-"""Guild webhooks commanded by the API: list, create, delete and send.
+"""Guild webhooks commanded by the API: list, create, delete, send, read and edit.
 
 Discord is the only store of webhooks. Tokens and webhook URLs never leave this
 process: they are not returned, logged or persisted. Only webhooks created by
@@ -224,13 +224,7 @@ async def send_webhook_message(
     if not isinstance(payload, dict):
         raise ValueError("invalid_message")
     actor = _actor(guild, actor_id)
-    content = _optional_text(payload.get("content"))
-    raw_embeds = payload.get("embeds") or []
-    if not isinstance(raw_embeds, list) or len(raw_embeds) > 10:
-        raise ValueError("invalid_message")
-    embeds = [build_embed(item) for item in raw_embeds]
-    if content is None and not embeds:
-        raise ValueError("invalid_message")
+    content, embeds = _message_body(payload)
     overrides = {}
     if payload.get("username") is not None:
         overrides["username"] = _webhook_name(payload["username"])
@@ -255,3 +249,78 @@ async def send_webhook_message(
         "channelId": str(channel.id),
         "messageId": str(message.id),
     }
+
+
+def _message_body(payload: Any) -> tuple[str | None, list[discord.Embed]]:
+    if not isinstance(payload, dict):
+        raise ValueError("invalid_message")
+    content = _optional_text(payload.get("content"))
+    raw_embeds = payload.get("embeds") or []
+    if not isinstance(raw_embeds, list) or len(raw_embeds) > 10:
+        raise ValueError("invalid_message")
+    embeds = [build_embed(item) for item in raw_embeds]
+    if content is None and not embeds:
+        raise ValueError("invalid_message")
+    return content, embeds
+
+
+def describe_embed(embed: discord.Embed) -> dict:
+    """The inverse of build_embed, in the API contract."""
+    return {
+        "title": embed.title,
+        "description": embed.description,
+        "url": embed.url,
+        "color": embed.color.value if embed.color is not None else None,
+        "timestamp": embed.timestamp.isoformat() if embed.timestamp is not None else None,
+        "authorName": embed.author.name,
+        "authorUrl": embed.author.url,
+        "authorIconUrl": embed.author.icon_url,
+        "footerText": embed.footer.text,
+        "footerIconUrl": embed.footer.icon_url,
+        "thumbnailUrl": embed.thumbnail.url,
+        "imageUrl": embed.image.url,
+        "fields": [
+            {"name": field.name, "value": field.value, "inline": bool(field.inline)}
+            for field in embed.fields
+        ],
+    }
+
+
+async def _sent_message(bot, guild, actor_id: int, channel_id: str, message_id: str):
+    """Find which of the bot's webhooks in the channel sent the message."""
+    channel = _channel(guild, _snowflake(channel_id), _actor(guild, actor_id))
+    target = _snowflake(message_id)
+    for webhook in await channel.webhooks():
+        if not _is_own(bot, webhook):
+            continue
+        try:
+            return channel, webhook, await webhook.fetch_message(target)
+        except discord.NotFound:
+            continue
+    raise LookupError("message_not_found")
+
+
+def _describe_message(channel, webhook, message) -> dict:
+    return {
+        "webhookId": str(webhook.id),
+        "channelId": str(channel.id),
+        "channelName": channel.name,
+        "messageId": str(message.id),
+        "authorName": message.author.name,
+        "content": message.content or None,
+        # Discord adds link previews as embeds of other types; they are not ours.
+        "embeds": [describe_embed(embed) for embed in message.embeds if embed.type == "rich"],
+    }
+
+
+async def read_webhook_message(bot, guild, actor_id: int, channel_id: str, message_id: str) -> dict:
+    return _describe_message(*await _sent_message(bot, guild, actor_id, channel_id, message_id))
+
+
+async def edit_webhook_message(bot, guild, actor_id: int, channel_id: str, message_id: str, payload: Any) -> dict:
+    content, embeds = _message_body(payload)
+    channel, webhook, message = await _sent_message(bot, guild, actor_id, channel_id, message_id)
+    edited = await webhook.edit_message(
+        message.id, content=content, embeds=embeds, allowed_mentions=discord.AllowedMentions.none(),
+    )
+    return _describe_message(channel, webhook, edited)
