@@ -1,5 +1,6 @@
 """Raffles: Discord and database doubles only."""
 import asyncio
+import importlib
 import json
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -11,7 +12,6 @@ import pytest
 from aiohttp.test_utils import make_mocked_request
 
 with patch("mysql.connector.pooling.MySQLConnectionPool"):
-    from core import database  # noqa: F401 - loaded without a real pool
     from core import raffles
     from core.economy_settings import EconomySettings
     from cogs.raffles import RafflesCog
@@ -55,9 +55,12 @@ def db(cursor, economy=EconomySettings(), account=None):
     def connection(*_):
         yield cursor
 
-    with patch("core.database.pooled_connection", connection), \
-            patch("core.database.includeUser", return_value=7), \
-            patch("core.database._ensure_economy_entry", return_value=account or {"id": 1, "bank_balance": 100}) as entry, \
+    # Other suites reload core.database: always patch the module an import finds now.
+    with patch("mysql.connector.pooling.MySQLConnectionPool"):
+        database = importlib.import_module("core.database")
+    with patch.object(database, "pooled_connection", connection), \
+            patch.object(database, "includeUser", return_value=7), \
+            patch.object(database, "_ensure_economy_entry", return_value=account or {"id": 1, "bank_balance": 100}) as entry, \
             patch.object(raffles, "get_economy_settings", return_value=economy):
         yield entry
 
