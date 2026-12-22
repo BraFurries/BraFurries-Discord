@@ -35,6 +35,9 @@ from core.recent_logs import RecentLogBufferHandler
 from core.runtime_metrics import RuntimeMetrics, RuntimeMetricsProvider
 from core.xp_runtime_control import refresh_xp_runtime, simulate_xp_runtime
 from core.raffles import announce_raffle, present_members, publish_raffle, refresh_raffle
+from core.guild_forms import (
+    grant_response_role, notify_decision, publish_form, refresh_form, refresh_response, withdraw_form,
+)
 from core.guild_webhooks import (
     create_webhook, delete_webhook, edit_webhook_message, list_webhooks, read_webhook_message, send_webhook_message,
 )
@@ -321,13 +324,9 @@ class BotStatusApi:
 
     async def _handle_raffle_effect(self, request: web.Request) -> web.Response:
         """Effects of the API scheduler: internal token only, no person acting."""
-        if not self.token:
-            return web.json_response({'error': 'operation_auth_not_configured'}, status=503)
-        if not bool(self._initialized_getter()) or not self.bot.is_ready():
-            return web.json_response({'error': 'bot_not_ready'}, status=503)
-        guild = self.bot.get_guild(int(request.match_info['guild_id']))
-        if guild is None:
-            return web.json_response({'error': 'guild_not_found'}, status=404)
+        guild, error = self._effect_guild(request)
+        if error is not None:
+            return error
         raffle_id = int(request.match_info['raffle_id'])
         effect = request.match_info['effect']
 
@@ -340,6 +339,47 @@ class BotStatusApi:
             return await present_members(guild, payload)
 
         return await self._discord_operation(operation, forbidden='bot_cannot_send', missing='message_not_found')
+
+    def _effect_guild(self, request: web.Request):
+        """Guild of an effect asked by the API itself, with no person acting."""
+        if not self.token:
+            return None, web.json_response({'error': 'operation_auth_not_configured'}, status=503)
+        if not bool(self._initialized_getter()) or not self.bot.is_ready():
+            return None, web.json_response({'error': 'bot_not_ready'}, status=503)
+        guild = self.bot.get_guild(int(request.match_info['guild_id']))
+        if guild is None:
+            return None, web.json_response({'error': 'guild_not_found'}, status=404)
+        return guild, None
+
+    async def _handle_form_publish(self, request: web.Request) -> web.Response:
+        if not self.token:
+            return web.json_response({'error': 'operation_auth_not_configured'}, status=503)
+        guild, error = self._authorized_guild(request)
+        if error is not None:
+            return error
+        return await self._discord_operation(
+            lambda: publish_form(guild, int(request.match_info['discord_user_id']), int(request.match_info['form_id'])),
+            forbidden='bot_cannot_send', missing='channel_not_found')
+
+    async def _handle_form_effect(self, request: web.Request) -> web.Response:
+        guild, error = self._effect_guild(request)
+        if error is not None:
+            return error
+        effect = {'refresh': refresh_form, 'withdraw': withdraw_form}[request.match_info['effect']]
+        return await self._discord_operation(
+            lambda: effect(guild, int(request.match_info['form_id'])),
+            forbidden='bot_cannot_send', missing='message_not_found')
+
+    async def _handle_form_response_effect(self, request: web.Request) -> web.Response:
+        guild, error = self._effect_guild(request)
+        if error is not None:
+            return error
+        effect, forbidden = {
+            'refresh': (refresh_response, 'bot_cannot_send'), 'role': (grant_response_role, 'role_not_grantable'),
+            'notice': (notify_decision, 'dm_closed'),
+        }[request.match_info['effect']]
+        return await self._discord_operation(
+            lambda: effect(guild, int(request.match_info['response_id'])), forbidden=forbidden, missing='member_not_found')
 
     async def _handle_webhook_list(self, request: web.Request) -> web.Response:
         return await self._run_webhook_operation(
@@ -1593,6 +1633,9 @@ class BotStatusApi:
         app.router.add_put('/guilds/{guild_id}/webhook-messages/{channel_id}/{message_id}/{discord_user_id}', self._handle_webhook_message_edit)
         app.router.add_post(r'/guilds/{guild_id:\d+}/raffles/{raffle_id:\d+}/publish/{discord_user_id}', self._handle_raffle_publish)
         app.router.add_post(r'/guilds/{guild_id:\d+}/raffles/{raffle_id:\d+}/{effect:refresh|announce|present}', self._handle_raffle_effect)
+        app.router.add_post(r'/guilds/{guild_id:\d+}/forms/{form_id:\d+}/publish/{discord_user_id}', self._handle_form_publish)
+        app.router.add_post(r'/guilds/{guild_id:\d+}/forms/{form_id:\d+}/{effect:refresh|withdraw}', self._handle_form_effect)
+        app.router.add_post(r'/guilds/{guild_id:\d+}/form-responses/{response_id:\d+}/{effect:refresh|role|notice}', self._handle_form_response_effect)
         app.router.add_get('/logs', self._handle_logs)
         app.router.add_get('/admin-stream', self._handle_admin_stream)
 
