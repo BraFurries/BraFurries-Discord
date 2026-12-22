@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 from datetime import date, datetime
 
 import discord
@@ -20,6 +22,7 @@ from core.database import (
 from core.discord_events import getStaffRoles
 from core.portaria_clarification import PortariaClarificationReasonModal
 from core.portaria_clarification_store import ticket_settings, has_active_ticket
+from core.portaria_welcome import send_approval_welcome
 from core.time_functions import now
 from core.verifications import extract_date_from_text
 
@@ -165,6 +168,8 @@ class PortariaDecisionView(discord.ui.View):
             return
 
         decision_recorded = False
+        # Set only on a full-access approval: gets the configured welcome at the end.
+        welcome_member: discord.Member | None = None
         if decision == "approved":
             if interaction.guild is None:
                 await interaction.followup.send(
@@ -317,6 +322,7 @@ class PortariaDecisionView(discord.ui.View):
                             ephemeral=True,
                         )
                     return
+                welcome_member = member
             else:
                 idade_anos = self._calculate_age(birthday, now().date())
                 if idade_anos < 13:
@@ -515,6 +521,8 @@ class PortariaDecisionView(discord.ui.View):
                             ephemeral=True,
                         )
                     return
+                if not (approval_context.get("is_new_account") and approval_context.get("acesso_provisorio_ativo")):
+                    welcome_member = member
 
         if not decision_recorded:
             try:
@@ -561,6 +569,8 @@ class PortariaDecisionView(discord.ui.View):
                 )
             return
 
+        if decision == "approved" and welcome_member is not None and interaction.guild is not None:
+            asyncio.create_task(send_approval_welcome(interaction.guild, welcome_member))
         await interaction.followup.send(
             content="Decisão registrada com sucesso.",
             ephemeral=True,
@@ -1075,6 +1085,10 @@ class FormBirthdayConflictView(discord.ui.View):
                 )
             return
 
+        if interaction.guild is not None and not (
+            self.approval_context.get("is_new_account") and self.approval_context.get("acesso_provisorio_ativo")
+        ):
+            asyncio.create_task(send_approval_welcome(interaction.guild, self.member))
         await interaction.followup.send(
             content="Decisão registrada com sucesso.",
             ephemeral=True,
