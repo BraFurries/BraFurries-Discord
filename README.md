@@ -239,7 +239,7 @@ A partial Discord member view is never submitted as complete and therefore canno
 
 ### Administração geral (`/admin`)
 - `/admin conectar_conta` **(staff/admin)** — vincula conta externa/serviço ao bot.
-- `/admin mensagens_servidor` **(staff/admin)** — configura mensagens institucionais do servidor.
+- `/admin mensagens_servidor` **(staff/admin)** — mostra o link do painel (mensagem de aniversário em Automações).
 - `/admin configurar-servidor` **(staff/admin)** — mostra se economia e IA estão ativas; para mudar, aponta para o painel.
 - `/admin logs` **(staff/admin)** — configura/consulta canais e tipos de logs.
 - `/admin config_ia` **(staff/admin)** — ajusta parâmetros de recursos de IA.
@@ -262,16 +262,16 @@ A partial Discord member view is never submitted as complete and therefore canno
 - `/admin auto-cargos configurar` **(staff/admin)** — mostra o link do painel (Cargos automáticos).
 - `/admin moderacao_colaborativa setar` **(staff/admin)** — configura sistema de moderação colaborativa.
 - `/admin hashtags status` **(staff/admin)** — mostra status do sistema de hashtags.
-- `/admin hashtags ativar` **(staff/admin)** — ativa/desativa sistema de hashtags.
-- `/admin hashtags setar_canais` **(staff/admin)** — define canais monitorados por hashtags.
-- `/admin hashtags setar_cargo_autor` **(staff/admin)** — define cargo automático para autores por hashtag.
-- `/admin hashtags limpar_cargo_autor` **(staff/admin)** — remove configuração de cargo automático por hashtag.
-- `/admin hashtags mapear` **(staff/admin)** — mapeia hashtag para ação/categoria.
-- `/admin hashtags desmapear` **(staff/admin)** — remove mapeamento de hashtag.
+- `/admin hashtags ativar` **(staff/admin)** — mostra o link do painel (Automações).
+- `/admin hashtags setar_canais` **(staff/admin)** — mostra o link do painel (Automações).
+- `/admin hashtags setar_cargo_autor` **(staff/admin)** — mostra o link do painel (Automações).
+- `/admin hashtags limpar_cargo_autor` **(staff/admin)** — mostra o link do painel (Automações).
+- `/admin hashtags mapear` **(staff/admin)** — mostra o link do painel (Automações).
+- `/admin hashtags desmapear` **(staff/admin)** — mostra o link do painel (Automações).
 - `/admin threads status_restricao_autor` **(staff/admin)** — mostra estado da restrição de autor em threads.
-- `/admin threads ativar_restricao_autor` **(staff/admin)** — ativa/desativa restrição de criação por autor.
-- `/admin threads setar_foruns_restritos` **(staff/admin)** — define fóruns com restrições especiais.
-- `/admin threads limpar_foruns_restritos` **(staff/admin)** — limpa lista de fóruns restritos.
+- `/admin threads ativar_restricao_autor` **(staff/admin)** — mostra o link do painel (Automações).
+- `/admin threads setar_foruns_restritos` **(staff/admin)** — mostra o link do painel (Automações).
+- `/admin threads limpar_foruns_restritos` **(staff/admin)** — mostra o link do painel (Automações).
 - `/admin configuracoes listar` **(staff/admin)** — lista configuração persistida por categoria.
 
 ### Categorias aceitas em `/admin configuracoes listar`

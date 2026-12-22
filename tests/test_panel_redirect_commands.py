@@ -6,12 +6,16 @@ from core import panel_links
 
 MOVED = {
     "cogs/admin.py": {"set_birthday_channel", "bump_set_warn", "bump_set_reward", "bump_set_monthly",
-                      "configure_auto_join_roles", "serverConfig"},
+                      "configure_auto_join_roles", "serverConfig", "changeMessages",
+                      "hashtag_roles_enable", "hashtag_roles_set_channels", "hashtag_roles_set_author_role",
+                      "hashtag_roles_clear_author_role", "hashtag_roles_map", "hashtag_roles_unmap",
+                      "thread_owner_only_enable", "thread_owner_only_set_forums", "thread_owner_only_clear_forums"},
     "cogs/economy.py": {"admin_set_saldo", "admin_loja_adicionar", "admin_loja_editar"},
 }
 WRITERS = {"updateServerConfig", "setAutoJoinRolesConfig", "setBirthdayMessageChannelId", "setBumpWarningConfig",
            "setBumpMonthlyRewardConfig", "set_bump_reward_economy_config", "create_community_store_item",
-           "set_user_economy_balance", "update_community_store_item"}
+           "set_user_economy_balance", "update_community_store_item", "setServerMessage",
+           "setHashtagRoleMentionsConfig", "setThreadOwnerOnlyPostingConfig"}
 
 
 def test_section_links_go_to_the_server_panel_or_the_list():

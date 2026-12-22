@@ -9,7 +9,6 @@ from discord.ext import commands
 import discord
 
 from core.database import (
-    setServerMessage,
     getConfig,
     get_portaria_base_config,
     getStaffRoles as getStaffRoleIds,
@@ -21,9 +20,7 @@ from core.database import (
     getBirthdayMessageChannelId,
     getCollaborativeModerationConfig,
     getHashtagRoleMentionsConfig,
-    setHashtagRoleMentionsConfig,
     getThreadOwnerOnlyPostingConfig,
-    setThreadOwnerOnlyPostingConfig,
     getAllLogConfigs,
     getLogConfig,
     upsertLogConfig,
@@ -535,19 +532,9 @@ class AdminCog(commands.Cog):
 
     @admin.command(name="mensagens_servidor", description="Configure as mensagens especificas do servidor")
     async def changeMessages(self, ctx: Interaction, tipo: ServerMessages, mensagem: str):
-        if tipo == 'Aniversário':
-            updated = setServerMessage(ctx.guild_id, 'birthday', mensagem)
-        elif tipo == 'Bump':
-            updated = setServerMessage(ctx.guild_id, 'bump', mensagem)
-        else:
-            updated = False
-        if not updated:
-            return await ctx.response.send_message(
-                content=f'Não foi possível alterar a mensagem de {tipo}',
-                ephemeral=True,
-            )
+        # Moved to the Coddy site (API: permission check + Activity audit).
         return await ctx.response.send_message(
-            content=f'Mensagem de {tipo} alterada com sucesso!',
+            content=await moved_to_panel_message(ctx.guild_id, 'A mensagem de aniversário', 'automations'),
             ephemeral=True,
         )
 
@@ -835,21 +822,9 @@ class AdminCog(commands.Cog):
     @app_commands.default_permissions(administrator=True)
     @app_commands.describe(ativo="Defina true para ativar ou false para desativar")
     async def hashtag_roles_enable(self, ctx: Interaction, ativo: bool):
-        if not isinstance(ctx.user, discord.Member) or not ctx.user.guild_permissions.administrator:
-            return await ctx.response.send_message(
-                content='Apenas administradores podem alterar essa configuração.',
-                ephemeral=True,
-            )
-
-        saved = setHashtagRoleMentionsConfig(ctx.guild_id, enabled=ativo)
-        if not saved:
-            return await ctx.response.send_message(
-                content='Não foi possível salvar a configuração de ativação.',
-                ephemeral=True,
-            )
-
-        await ctx.response.send_message(
-            content=f"Automação de hashtags para cargos {'ativada' if ativo else 'desativada'} com sucesso.",
+        # Moved to the Coddy site (API: permission check + Activity audit).
+        return await ctx.response.send_message(
+            content=await moved_to_panel_message(ctx.guild_id, 'As menções por palavra em tópicos', 'automations'),
             ephemeral=True,
         )
 
@@ -857,84 +832,27 @@ class AdminCog(commands.Cog):
     @app_commands.default_permissions(administrator=True)
     @app_commands.describe(canais="IDs/menções de canais separados por vírgula")
     async def hashtag_roles_set_channels(self, ctx: Interaction, canais: str):
-        if not isinstance(ctx.user, discord.Member) or not ctx.user.guild_permissions.administrator:
-            return await ctx.response.send_message(
-                content='Apenas administradores podem alterar essa configuração.',
-                ephemeral=True,
-            )
-
-        raw_ids = [part.strip() for part in canais.split(',') if part.strip()]
-        channel_ids: list[int] = []
-
-        for raw_id in raw_ids:
-            cleaned = raw_id.replace('<#', '').replace('>', '').strip()
-            if not cleaned.isdigit():
-                return await ctx.response.send_message(
-                    content=f'Canal inválido informado: `{raw_id}`.',
-                    ephemeral=True,
-                )
-
-            channel_id = int(cleaned)
-            channel = ctx.guild.get_channel(channel_id) if ctx.guild else None
-            if channel is None:
-                return await ctx.response.send_message(
-                    content=f'O canal `{channel_id}` não pertence a este servidor.',
-                    ephemeral=True,
-                )
-            channel_ids.append(channel_id)
-
-        saved = setHashtagRoleMentionsConfig(ctx.guild_id, channel_ids=channel_ids)
-        if not saved:
-            return await ctx.response.send_message(
-                content='Não foi possível salvar os canais monitorados.',
-                ephemeral=True,
-            )
-
-        mentions = "\n".join(f"- <#{channel_id}> (`{channel_id}`)" for channel_id in sorted(set(channel_ids)))
-        await ctx.response.send_message(
-            content=f'Canais monitorados atualizados com sucesso:\n{mentions}',
+        # Moved to the Coddy site (API: permission check + Activity audit).
+        return await ctx.response.send_message(
+            content=await moved_to_panel_message(ctx.guild_id, 'As menções por palavra em tópicos', 'automations'),
             ephemeral=True,
         )
 
     @hashtags.command(name="setar_cargo_autor", description="Define cargo obrigatório para o autor da thread acionar menções")
     @app_commands.default_permissions(administrator=True)
     async def hashtag_roles_set_author_role(self, ctx: Interaction, cargo: discord.Role):
-        if not isinstance(ctx.user, discord.Member) or not ctx.user.guild_permissions.administrator:
-            return await ctx.response.send_message(
-                content='Apenas administradores podem alterar essa configuração.',
-                ephemeral=True,
-            )
-
-        saved = setHashtagRoleMentionsConfig(ctx.guild_id, author_role_id=cargo.id)
-        if not saved:
-            return await ctx.response.send_message(
-                content='Não foi possível salvar o cargo obrigatório.',
-                ephemeral=True,
-            )
-
-        await ctx.response.send_message(
-            content=f'Cargo obrigatório do autor atualizado para {cargo.mention}.',
+        # Moved to the Coddy site (API: permission check + Activity audit).
+        return await ctx.response.send_message(
+            content=await moved_to_panel_message(ctx.guild_id, 'As menções por palavra em tópicos', 'automations'),
             ephemeral=True,
         )
 
     @hashtags.command(name="limpar_cargo_autor", description="Remove a exigência de cargo do autor para acionar menções")
     @app_commands.default_permissions(administrator=True)
     async def hashtag_roles_clear_author_role(self, ctx: Interaction):
-        if not isinstance(ctx.user, discord.Member) or not ctx.user.guild_permissions.administrator:
-            return await ctx.response.send_message(
-                content='Apenas administradores podem alterar essa configuração.',
-                ephemeral=True,
-            )
-
-        saved = setHashtagRoleMentionsConfig(ctx.guild_id, author_role_id=0)
-        if not saved:
-            return await ctx.response.send_message(
-                content='Não foi possível limpar o cargo obrigatório.',
-                ephemeral=True,
-            )
-
-        await ctx.response.send_message(
-            content='Exigência de cargo do autor removida com sucesso.',
+        # Moved to the Coddy site (API: permission check + Activity audit).
+        return await ctx.response.send_message(
+            content=await moved_to_panel_message(ctx.guild_id, 'As menções por palavra em tópicos', 'automations'),
             ephemeral=True,
         )
 
@@ -942,32 +860,9 @@ class AdminCog(commands.Cog):
     @app_commands.default_permissions(administrator=True)
     @app_commands.describe(hashtag="Hashtag no formato #exemplo", cargo="Cargo que será mencionado")
     async def hashtag_roles_map(self, ctx: Interaction, hashtag: str, cargo: discord.Role):
-        if not isinstance(ctx.user, discord.Member) or not ctx.user.guild_permissions.administrator:
-            return await ctx.response.send_message(
-                content='Apenas administradores podem alterar essa configuração.',
-                ephemeral=True,
-            )
-
-        normalized = _normalize_hashtag_token(hashtag)
-        if not normalized or not HASHTAG_REFERENCE_PATTERN.fullmatch(normalized):
-            return await ctx.response.send_message(
-                content='Hashtag inválida. Use apenas letras, números, `_` e `-` (ex.: `#comissoes`).',
-                ephemeral=True,
-            )
-
-        config = getHashtagRoleMentionsConfig(ctx.guild_id)
-        hashtag_map = dict(config.get("hashtagMap") or {})
-        hashtag_map[normalized] = cargo.id
-
-        saved = setHashtagRoleMentionsConfig(ctx.guild_id, hashtag_map=hashtag_map)
-        if not saved:
-            return await ctx.response.send_message(
-                content='Não foi possível salvar o mapeamento.',
-                ephemeral=True,
-            )
-
-        await ctx.response.send_message(
-            content=f'Mapeamento salvo: `{normalized}` → {cargo.mention}.',
+        # Moved to the Coddy site (API: permission check + Activity audit).
+        return await ctx.response.send_message(
+            content=await moved_to_panel_message(ctx.guild_id, 'As menções por palavra em tópicos', 'automations'),
             ephemeral=True,
         )
 
@@ -975,31 +870,9 @@ class AdminCog(commands.Cog):
     @app_commands.default_permissions(administrator=True)
     @app_commands.describe(hashtag="Hashtag a remover")
     async def hashtag_roles_unmap(self, ctx: Interaction, hashtag: str):
-        if not isinstance(ctx.user, discord.Member) or not ctx.user.guild_permissions.administrator:
-            return await ctx.response.send_message(
-                content='Apenas administradores podem alterar essa configuração.',
-                ephemeral=True,
-            )
-
-        normalized = _normalize_hashtag_token(hashtag)
-        config = getHashtagRoleMentionsConfig(ctx.guild_id)
-        hashtag_map = dict(config.get("hashtagMap") or {})
-        if normalized not in hashtag_map:
-            return await ctx.response.send_message(
-                content=f'A hashtag `{normalized}` não está mapeada.',
-                ephemeral=True,
-            )
-
-        hashtag_map.pop(normalized, None)
-        saved = setHashtagRoleMentionsConfig(ctx.guild_id, hashtag_map=hashtag_map)
-        if not saved:
-            return await ctx.response.send_message(
-                content='Não foi possível remover o mapeamento.',
-                ephemeral=True,
-            )
-
-        await ctx.response.send_message(
-            content=f'Mapeamento `{normalized}` removido com sucesso.',
+        # Moved to the Coddy site (API: permission check + Activity audit).
+        return await ctx.response.send_message(
+            content=await moved_to_panel_message(ctx.guild_id, 'As menções por palavra em tópicos', 'automations'),
             ephemeral=True,
         )
 
@@ -1030,21 +903,9 @@ class AdminCog(commands.Cog):
     @app_commands.default_permissions(administrator=True)
     @app_commands.describe(ativo="Defina true para ativar ou false para desativar")
     async def thread_owner_only_enable(self, ctx: Interaction, ativo: bool):
-        if not isinstance(ctx.user, discord.Member) or not ctx.user.guild_permissions.administrator:
-            return await ctx.response.send_message(
-                content='Apenas administradores podem alterar essa configuração.',
-                ephemeral=True,
-            )
-
-        saved = setThreadOwnerOnlyPostingConfig(ctx.guild_id, enabled=ativo)
-        if not saved:
-            return await ctx.response.send_message(
-                content='Não foi possível salvar a configuração de ativação.',
-                ephemeral=True,
-            )
-
-        await ctx.response.send_message(
-            content=f"Restrição de threads por autor {'ativada' if ativo else 'desativada'} com sucesso.",
+        # Moved to the Coddy site (API: permission check + Activity audit).
+        return await ctx.response.send_message(
+            content=await moved_to_panel_message(ctx.guild_id, 'A restrição de autor em tópicos', 'automations'),
             ephemeral=True,
         )
 
@@ -1052,63 +913,18 @@ class AdminCog(commands.Cog):
     @app_commands.default_permissions(administrator=True)
     @app_commands.describe(foruns="IDs/menções de canais de fórum separados por vírgula")
     async def thread_owner_only_set_forums(self, ctx: Interaction, foruns: str):
-        if not isinstance(ctx.user, discord.Member) or not ctx.user.guild_permissions.administrator:
-            return await ctx.response.send_message(
-                content='Apenas administradores podem alterar essa configuração.',
-                ephemeral=True,
-            )
-
-        raw_ids = [part.strip() for part in foruns.split(',') if part.strip()]
-        forum_channel_ids: list[int] = []
-
-        for raw_id in raw_ids:
-            cleaned = raw_id.replace('<#', '').replace('>', '').strip()
-            if not cleaned.isdigit():
-                return await ctx.response.send_message(
-                    content=f'Fórum inválido informado: `{raw_id}`.',
-                    ephemeral=True,
-                )
-
-            forum_id = int(cleaned)
-            channel = ctx.guild.get_channel(forum_id) if ctx.guild else None
-            if not isinstance(channel, discord.ForumChannel):
-                return await ctx.response.send_message(
-                    content=f'O canal `{forum_id}` não é um fórum válido deste servidor.',
-                    ephemeral=True,
-                )
-            forum_channel_ids.append(forum_id)
-
-        saved = setThreadOwnerOnlyPostingConfig(ctx.guild_id, forum_channel_ids=forum_channel_ids)
-        if not saved:
-            return await ctx.response.send_message(
-                content='Não foi possível salvar os fóruns restritos.',
-                ephemeral=True,
-            )
-
-        mentions = "\n".join(f"- <#{channel_id}> (`{channel_id}`)" for channel_id in sorted(set(forum_channel_ids)))
-        await ctx.response.send_message(
-            content=f'Fóruns restritos atualizados com sucesso:\n{mentions}',
+        # Moved to the Coddy site (API: permission check + Activity audit).
+        return await ctx.response.send_message(
+            content=await moved_to_panel_message(ctx.guild_id, 'A restrição de autor em tópicos', 'automations'),
             ephemeral=True,
         )
 
     @threads.command(name="limpar_foruns_restritos", description="Remove todos os fóruns da lista de restrição")
     @app_commands.default_permissions(administrator=True)
     async def thread_owner_only_clear_forums(self, ctx: Interaction):
-        if not isinstance(ctx.user, discord.Member) or not ctx.user.guild_permissions.administrator:
-            return await ctx.response.send_message(
-                content='Apenas administradores podem alterar essa configuração.',
-                ephemeral=True,
-            )
-
-        saved = setThreadOwnerOnlyPostingConfig(ctx.guild_id, forum_channel_ids=[])
-        if not saved:
-            return await ctx.response.send_message(
-                content='Não foi possível limpar os fóruns restritos.',
-                ephemeral=True,
-            )
-
-        await ctx.response.send_message(
-            content='Lista de fóruns restritos limpa com sucesso.',
+        # Moved to the Coddy site (API: permission check + Activity audit).
+        return await ctx.response.send_message(
+            content=await moved_to_panel_message(ctx.guild_id, 'A restrição de autor em tópicos', 'automations'),
             ephemeral=True,
         )
 
