@@ -460,7 +460,7 @@ async def logMessageEdit(before: discord.Message, after: discord.Message):
         return
 
     log = user_log("Mensagem editada", discord.Color.gold(), before.author)
-    log.top += [f"Canal: {before.channel.mention}", f"[Abrir mensagem]({after.jump_url})"]
+    log.top.append(f"{before.channel.mention} > [Mensagem editada]({after.jump_url})")
     log.add_block("Antes", _format_message_content(before.content))
     if before.attachments:
         log.add_block(
@@ -566,10 +566,9 @@ async def logMessageDelete(
     channel_display = channel.mention if hasattr(channel, "mention") else f"ID: {getattr(channel, 'id', 'N/A')}"
 
     log = user_log("Mensagem deletada", discord.Color.red(), author)
-    log.top.append(f"Canal: {channel_display}")
 
-    if previous_message is not None:
-        log.top.append(f"[Abrir mensagem anterior]({previous_message.jump_url})")
+    previous_link = f" > [Mensagem anterior]({previous_message.jump_url})" if previous_message is not None else ""
+    log.top.append(f"{channel_display}{previous_link}")
 
     log.add_block(
         "Conteúdo",
