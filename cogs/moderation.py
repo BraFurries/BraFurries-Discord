@@ -2116,7 +2116,7 @@ class ModerationCog(commands.Cog):
                 title="Warn registrado",
                 description=f"{membro.mention} recebeu um warn.",
                 color=discord.Color.orange(),
-                timestamp=now(),
+                timestamp=discord.utils.utcnow(),
             )
             warn_embed.set_thumbnail(url=membro.display_avatar.url)
             warn_embed.add_field(
@@ -2196,7 +2196,7 @@ class ModerationCog(commands.Cog):
             title="Warn registrado",
             description=f"{membro.mention} recebeu um warn.",
             color=discord.Color.orange(),
-            timestamp=now(),
+            timestamp=discord.utils.utcnow(),
         )
         warn_embed.set_thumbnail(url=membro.display_avatar.url)
         warn_embed.add_field(

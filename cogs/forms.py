@@ -196,7 +196,7 @@ class FormFlowModal(discord.ui.Modal):
         embed = discord.Embed(
             title=_embed_title(self.flow_data),
             color=discord.Color.blurple(),
-            timestamp=now(),
+            timestamp=discord.utils.utcnow(),
         )
         respondente_value = interaction.user.mention
         if self.flow_data.get("type") == "portaria":
@@ -632,7 +632,7 @@ class FormsCog(commands.Cog):
         log_embed = discord.Embed(
             title="✅ Registro da portaria",
             color=discord.Color.green(),
-            timestamp=now(),
+            timestamp=discord.utils.utcnow(),
         )
         log_embed.add_field(name="Respondente", value=interaction.user.mention, inline=False)
         log_embed.add_field(
@@ -829,7 +829,7 @@ class FormsCog(commands.Cog):
         embed = discord.Embed(
             title="❌ Registro da portaria",
             color=discord.Color.red(),
-            timestamp=now(),
+            timestamp=discord.utils.utcnow(),
         )
         member = interaction.user if isinstance(interaction.user, discord.Member) else None
         thumbnail_url = interaction.user.display_avatar.url

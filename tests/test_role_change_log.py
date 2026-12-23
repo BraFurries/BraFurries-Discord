@@ -35,6 +35,10 @@ def guild(*missing):
     return SimpleNamespace(id=1, get_role=lambda ident: None if ident in missing else role(ident))
 
 
+def fields(embed):
+    return {item.name: item.value for item in embed.fields}
+
+
 def test_type_is_offered_by_the_configuration_screens():
     assert LOG_TYPE_LABELS[LOG_TYPE] == "Alterações de cargos"
 
@@ -48,7 +52,8 @@ def test_quick_changes_leave_together_after_the_quiet_period():
     assert pending.take(1) == []
     clock.now = 25
     [entry] = pending.take(1)
-    assert [(ident, added) for ident, _, added in entry.moves()] == [(2, True), (3, True), (1, False)]
+    added, removed = entry.groups()
+    assert [role[0] for role in added] == [2, 3] and [role[0] for role in removed] == [1]
     assert pending.next_due(1) is None
 
 
@@ -62,10 +67,11 @@ def test_constant_changes_are_not_held_forever():
 
 def test_role_given_and_taken_back_is_still_reported():
     pending, clock = buffer()
-    pending.record(member([]), member([9]))
-    pending.record(member([9]), member([]))
+    pending.record(member([8]), member([9]))
+    pending.record(member([9]), member([8]))
     [entry] = pending.take(1, everything=True)
-    assert build_role_change_embed(guild(), entry).description == "➕ <@&9>\n➖ <@&9>\n-# <@5>"
+    assert fields(build_role_change_embed(guild(), entry)) == {
+        "Adicionados": "<@&9> (retirado em seguida)", "Removidos": "<@&8> (devolvido em seguida)"}
 
 
 def test_other_member_updates_and_author_only_entries_send_nothing():
@@ -90,7 +96,7 @@ def test_embed_names_authors_and_deleted_roles():
     pending.record_author(1, 5, 77, "Compra na loja")
     [entry] = pending.take(1, everything=True)
     embed = build_role_change_embed(guild(2), entry)
-    assert embed.description == "➕ <@&1>\n➕ Cargo 2\n-# <@5> · por <@77> (Compra na loja)" and embed.fields == []
+    assert fields(embed) == {"Adicionados": "<@&1>\nCargo 2", "Feito por": "<@77>: Compra na loja"}
     assert embed.author.name == "Patinha (patinha)"
     assert embed.footer.text == "ID: 5"
 
@@ -101,7 +107,7 @@ def test_limits_of_discord_are_respected():
     for ident in range(25):
         pending.record(member([], ident=ident + 1), member(many, ident=ident + 1))
     embeds = [build_role_change_embed(guild(), entry) for entry in pending.take(1, everything=True)]
-    assert all(len(embed.description) <= 4096 and "e mais" in embed.description for embed in embeds)
+    assert all(len(embed.fields[0].value) <= 1024 and "e mais" in embed.fields[0].value for embed in embeds)
     messages = pack_embeds(embeds)
     assert sum(map(len, messages)) == 25
     assert all(len(group) <= 10 and sum(map(len, group)) <= 6000 for group in messages)
@@ -137,7 +143,7 @@ def test_pending_changes_are_sent_on_shutdown_without_pinging():
     send = unload_with_one_change({"enabled": 1, "log_channel": 30})
     send.assert_awaited_once()
     [embed] = send.await_args.kwargs["embeds"]
-    assert embed.description == "➕ <@&4>\n-# <@5> · por <@77>"
+    assert fields(embed) == {"Adicionados": "<@&4>", "Feito por": "<@77>"}
     assert send.await_args.kwargs["allowed_mentions"].roles is False
 
 
