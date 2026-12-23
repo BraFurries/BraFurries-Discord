@@ -9,13 +9,13 @@ import discord
 
 LOG_TYPE = "role"
 # Send once the member stops changing for this long...
-QUIET_SECONDS = 30.0
+QUIET_SECONDS = 15.0
 # ...but never hold a busy member for longer than this.
 MAX_WAIT_SECONDS = 180.0
 MAX_EMBEDS = 10
 # Discord counts every embed of a message towards a 6000 character limit.
 MAX_MESSAGE_CHARS = 5500
-FIELD_LIMIT = 1024
+LIST_LIMIT = 2000
 
 
 @dataclass
@@ -34,12 +34,15 @@ class PendingRoleChange:
     def due_at(self) -> float:
         return min(self.last_at + QUIET_SECONDS, self.first_at + MAX_WAIT_SECONDS)
 
-    def split(self) -> tuple[list[tuple[int, str]], list[tuple[int, str]], list[tuple[int, str]]]:
-        """Added, removed and the ones that went back to how they were."""
+    def moves(self) -> list[tuple[int, str, bool]]:
+        """Added, then removed; a role that went back to how it was shows both moves in order."""
         added, removed, reverted = [], [], []
         for role_id, (name, first, last) in self.roles.items():
-            (reverted if first != last else added if last else removed).append((role_id, name))
-        return added, removed, reverted
+            if first != last:
+                reverted += [(role_id, name, first), (role_id, name, last)]
+            else:
+                (added if last else removed).append((role_id, name, last))
+        return added + removed + reverted
 
 
 class RoleChangeBuffer:
@@ -64,7 +67,7 @@ class RoleChangeBuffer:
         if not moves:
             return False
         entry = self._entry(after.guild.id, after.id)
-        entry.name = str(after)
+        entry.name = after.display_name if after.display_name == after.name else f"{after.display_name} ({after.name})"
         entry.avatar_url = after.display_avatar.url
         for role_id, name, added in moves:
             known = entry.roles.setdefault(role_id, [name, added, added])
@@ -95,37 +98,37 @@ class RoleChangeBuffer:
         return [entry for entry in ready if entry.roles]
 
 
-def _role_lines(guild: discord.Guild, roles: list[tuple[int, str]]) -> str:
+def _role_lines(guild: discord.Guild, moves: list[tuple[int, str, bool]]) -> str:
     text = ""
-    for index, (role_id, name) in enumerate(roles):
+    for index, (role_id, name, added) in enumerate(moves):
         # A role deleted while waiting would show as an unknown mention.
-        line = f"<@&{role_id}>" if guild.get_role(role_id) else discord.utils.escape_markdown(name)
-        rest = f"\ne mais {len(roles) - index}"
-        if len(text) + len(line) + 1 + len(rest) > FIELD_LIMIT:
+        role = f"<@&{role_id}>" if guild.get_role(role_id) else discord.utils.escape_markdown(name)
+        line = f"{'➕' if added else '➖'} {role}"
+        rest = f"\ne mais {len(moves) - index}"
+        if len(text) + len(line) + 1 + len(rest) > LIST_LIMIT:
             return text + rest
         text += ("\n" if text else "") + line
     return text
 
 
+def _people_line(entry: PendingRoleChange) -> str:
+    """Small print: who changed and who did it, without competing with the roles."""
+    authors = []
+    for author_id, reasons in list(entry.authors.items())[:4]:
+        reason = " ".join("; ".join(reasons).split())
+        reason = reason[:119] + "…" if len(reason) > 120 else reason
+        authors.append(f"<@{author_id}>" + (f" ({discord.utils.escape_markdown(reason)})" if reason else ""))
+    return f"-# <@{entry.member_id}>" + (" · por " + ", ".join(authors) if authors else "")
+
+
 def build_role_change_embed(guild: discord.Guild, entry: PendingRoleChange) -> discord.Embed:
-    added, removed, reverted = entry.split()
-    color = discord.Color.green() if added and not removed else (
-        discord.Color.red() if removed and not added else discord.Color.blurple())
-    embed = discord.Embed(title="Alteração de cargos", description=f"<@{entry.member_id}>",
-                          color=color, timestamp=discord.utils.utcnow())
+    moves = entry.moves()
+    kinds = {added for _, _, added in moves}
+    color = discord.Color.blurple() if len(kinds) > 1 else discord.Color.green() if True in kinds else discord.Color.red()
+    embed = discord.Embed(title="Alteração de cargos", color=color, timestamp=discord.utils.utcnow(),
+                          description=f"{_role_lines(guild, moves)}\n{_people_line(entry)}")
     embed.set_author(name=entry.name[:256], icon_url=entry.avatar_url)
     embed.set_footer(text=f"ID: {entry.member_id}")
-    for title, roles in (("Adicionados", added), ("Removidos", removed), ("Mudaram e voltaram ao que eram", reverted)):
-        if roles:
-            embed.add_field(name=f"{title} ({len(roles)})", value=_role_lines(guild, roles), inline=False)
-    if entry.authors:
-        lines = []
-        for author_id, reasons in entry.authors.items():
-            reason = discord.utils.escape_markdown("; ".join(reasons))
-            if len(reason) > 200:
-                reason = reason[:199] + "…"
-            lines.append(f"<@{author_id}>" + (f": {reason}" if reason else ""))
-        embed.add_field(name="Feito por", value="\n".join(lines[:4]), inline=False)
     return embed
 
 
