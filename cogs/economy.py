@@ -1084,6 +1084,21 @@ class EconomyErrorNotifier:
         )
 
 
+def _requirements_text(item: dict, guild_id: int) -> str:
+    """"🔒 Requer: nível 10 · cargo @Ativo" (empty when the item has no requirement)."""
+
+    parts: list[str] = []
+    if item.get("required_min_level"):
+        parts.append(f"nível {int(item['required_min_level'])}")
+    if item.get("required_role_id"):
+        if int(item.get("required_role_guild_id") or 0) == int(guild_id):
+            parts.append(f"cargo <@&{int(item['required_role_id'])}>")
+        else:
+            name = item.get("required_role_name") or "de outro servidor"
+            parts.append(f"cargo {name} (só no servidor desse cargo)")
+    return "🔒 Requer: " + " · ".join(parts) if parts else ""
+
+
 async def _apply_bought_roles(bot, guild_id: int, user_id: int, *, temporary: bool) -> None:
     """Deliver right away; the periodic reconcilers retry anything that fails here."""
 
@@ -1831,6 +1846,9 @@ class EconomyCog(EconomyErrorNotifier, commands.GroupCog, name="eco"):
                 owner_text = f"Vendido por: {owner_name}"
 
             details = [f"Preço: {_coins(interaction.guild.id, price)}", quantity_text, owner_text]
+            requirement_text = _requirements_text(item, interaction.guild.id)
+            if requirement_text:
+                details.append(requirement_text)
             description_value = str(item.get("item_description") or "").strip()
             if description_value:
                 details.insert(0, description_value)

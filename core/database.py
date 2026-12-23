@@ -3390,6 +3390,10 @@ def fetch_community_store_items(guild_id: int) -> list[dict]:
                 cs.service_type,
                 cs.service_guild_id,
                 cs.service_role_id,
+                cs.required_min_level,
+                cs.required_role_guild_id,
+                cs.required_role_id,
+                cs.required_role_name,
                 u.display_name AS owner_display_name
             FROM community_store AS cs
             LEFT JOIN users AS u ON u.id = cs.owner_user_id
@@ -3957,6 +3961,8 @@ def purchase_community_store_item(
         if not bool(item.get("active", 1)):
             raise ValueError("Este item não está à venda no momento.")
 
+        _check_purchase_requirements(cursor, item, guild_id=guild_id, buyer=buyer, buyer_user_id=buyer_user_id)
+
         if item.get("service_type") in ROLE_ITEM_TYPES:
             return _purchase_role_item(
                 cursor, item, community_id=community_id, guild_id=guild_id, buyer=buyer,
@@ -4159,6 +4165,40 @@ def purchase_community_store_item(
         "service_duration": service_duration,
         "inventory_entry": inventory_entry,
     }
+
+
+def missing_purchase_requirements(item: Mapping[str, Any], *, guild_id: int, member_role_ids: set[int],
+                                  level: int) -> list[str]:
+    """What the member still lacks to buy ``item`` here (empty = allowed)."""
+
+    missing: list[str] = []
+    role_id = item.get("required_role_id")
+    if role_id:
+        role_guild = int(item.get("required_role_guild_id") or 0)
+        if role_guild != int(guild_id):
+            return ["comprar no servidor onde o cargo exigido existe"]
+        if int(role_id) not in member_role_ids:
+            missing.append(f"ter o cargo <@&{int(role_id)}>")
+    min_level = item.get("required_min_level")
+    if min_level and level < int(min_level):
+        missing.append(f"estar no nível {int(min_level)} (você está no {level})")
+    return missing
+
+
+def _check_purchase_requirements(cursor, item: Mapping[str, Any], *, guild_id: int, buyer, buyer_user_id: int) -> None:
+    if not item.get("required_role_id") and not item.get("required_min_level"):
+        return
+    level = 0
+    if item.get("required_min_level"):
+        cursor.execute(
+            "SELECT current_level FROM user_level WHERE user_id = %s AND server_guild_id = %s",
+            (buyer_user_id, guild_id),
+        )
+        level = int((cursor.fetchone() or {}).get("current_level") or 0)
+    role_ids = {int(role.id) for role in (getattr(buyer, "roles", None) or [])}
+    missing = missing_purchase_requirements(item, guild_id=guild_id, member_role_ids=role_ids, level=level)
+    if missing:
+        raise ValueError("Para comprar este item, você precisa " + " e ".join(missing) + ".")
 
 
 ROLE_ITEM_TYPES = ("TEMPORARY_ROLE", "EQUIPPABLE_ROLE")
