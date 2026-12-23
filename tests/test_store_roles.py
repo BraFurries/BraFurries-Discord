@@ -257,8 +257,8 @@ def test_active_roles_keep_the_longest_grant_per_role(monkeypatch):
     ]
     query, params = cursor.executed[0]
     assert params == (9, 700)
-    # Each source is measured with the clock it expires with; Portaria access roles are left out.
-    assert "TIMESTAMPDIFF(SECOND, NOW()" in query and "TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(6)" in query
+    # Remaining time against UTC, each row read with its own clock; Portaria access roles are left out.
+    assert "TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(6), (CASE WHEN COALESCE(t.expiry_clock" in query
     assert "visitante_role_id" in query and "acesso_provisorio_role_id" in query
 
 

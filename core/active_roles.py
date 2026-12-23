@@ -5,14 +5,15 @@ user_temp_roles; nothing is copied into the inventory. Portaria access roles
 (Visitante, Carteirinha provisória) are access control, not something the
 member "received", so they are left out.
 
-Remaining time is computed in SQL with the clock each source expires with:
-legacy grants are written and expired with the database clock (NOW()), API
-and store grants with UTC_TIMESTAMP(). No timezone conversion on our side.
+Remaining time is computed in SQL against UTC, reading each row's expiry with
+its own clock (core.temp_role_clock).
 """
 
 from __future__ import annotations
 
 import logging
+
+from core.temp_role_clock import expiry_utc_sql
 
 log = logging.getLogger(__name__)
 
@@ -46,9 +47,7 @@ def _connection():
 ACTIVE_SQL = """
     SELECT role_id, reason, remaining_seconds FROM (
       SELECT t.role_id, t.reason,
-             CASE WHEN t.grant_source = 'LEGACY'
-                  THEN TIMESTAMPDIFF(SECOND, NOW(), t.expiring_date)
-                  ELSE TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(6), t.expiring_date) END AS remaining_seconds
+             TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(6), """ + expiry_utc_sql("t") + """) AS remaining_seconds
       FROM user_temp_roles t
       JOIN community_discord cd ON cd.id = t.disc_community_id
       LEFT JOIN user_discord ud ON ud.id = t.disc_user_id

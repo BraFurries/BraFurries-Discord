@@ -21,6 +21,7 @@ from typing import Any
 import discord
 
 from core.temp_role_locks import temp_role_lock
+from core.temp_role_clock import expiry_utc_sql
 
 log = logging.getLogger(__name__)
 
@@ -166,7 +167,7 @@ def _held_by_temporary_grant(row: dict) -> bool:
             """
             SELECT 1 FROM user_temp_roles
             WHERE community_id = %s AND guild_id = %s AND discord_user_id = %s AND role_id = %s
-              AND status = 'ACTIVE' AND expiring_date > UTC_TIMESTAMP(6) LIMIT 1
+              AND status = 'ACTIVE' AND """ + expiry_utc_sql() + """ > UTC_TIMESTAMP(6) LIMIT 1
             """,
             (row["community_id"], row["guild_id"], row["discord_user_id"], row["role_id"]),
         )

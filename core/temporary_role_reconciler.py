@@ -10,6 +10,7 @@ import discord
 from datetime import datetime, timezone
 from core.database import pooled_connection
 from core.temp_role_locks import temp_role_lock
+from core.temp_role_clock import expiry_utc_sql
 from core.team_role_discord_reconciler import team_role_required
 
 log = logging.getLogger(__name__)
@@ -151,7 +152,7 @@ def _other_active_grant(row: dict) -> bool:
                WHERE t.community_id=%s AND t.guild_id=%s
                  AND (t.discord_user_id=%s OR ud.discord_user_id=%s)
                  AND t.role_id=%s AND t.id<>%s AND t.status='ACTIVE'
-                 AND t.expiring_date>UTC_TIMESTAMP(6) LIMIT 1""",
+                 AND """+expiry_utc_sql("t")+""">UTC_TIMESTAMP(6) LIMIT 1""",
             (row["community_id"],row["guild_id"],row["discord_user_id"],
              row["discord_user_id"],row["role_id"],row["id"]),
         )

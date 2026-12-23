@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock, call, patch
 
 with patch("mysql.connector.pooling.MySQLConnectionPool"):
     from core import database, routine_functions, temp_role_locks
+from core.temp_role_clock import expiry_utc_sql, local_to_utc
 
 
 def async_test(function):
@@ -99,7 +100,8 @@ async def test_assign_temp_role_adds_and_persists_new_grant(monkeypatch):
     assert await database.assignTempRole(1, member, role.id, expires, "new")
     member.add_roles.assert_awaited_once_with(role)
     member.remove_roles.assert_not_awaited()
-    assert cursor.grants == [{"id": 1, "expiring_date": expires, "reason": "new"}]
+    # Callers pass Coddy wall time (UTC-3); the grant is stored in UTC.
+    assert cursor.grants == [{"id": 1, "expiring_date": local_to_utc(expires), "reason": "new"}]
 
 
 @async_test
@@ -114,7 +116,7 @@ async def test_assign_temp_role_extends_existing_grant_without_readding_role(mon
 
     assert await database.assignTempRole(1, member, role.id, new_expiry, "new")
     member.add_roles.assert_not_awaited()
-    assert cursor.grants == [{"id": 4, "expiring_date": new_expiry, "reason": "new"}]
+    assert cursor.grants == [{"id": 4, "expiring_date": local_to_utc(new_expiry), "reason": "new"}]
 
 
 @async_test
@@ -149,7 +151,7 @@ async def test_assign_temp_role_coalesces_duplicates_into_latest_grant(monkeypat
     assert [(g["id"], g.get("status", "ACTIVE")) for g in cursor.grants] == [
         (3, "CANCELLED"), (4, "ACTIVE"), (5, "CANCELLED")
     ]
-    assert cursor.grants[1]["expiring_date"] == datetime(2030, 1, 4)
+    assert cursor.grants[1]["expiring_date"] == local_to_utc(datetime(2030, 1, 4))
     assert not any(query.startswith("DELETE FROM user_temp_roles") for query, _ in cursor.executed)
 
 
@@ -373,7 +375,8 @@ def test_has_active_temp_role_sibling_uses_full_identity_and_exclusion(monkeypat
 
     assert database.hasActiveTempRoleSibling(11, 22, 50, 9)
     query, params = cursor.executed[-1]
-    assert "expiring_date > NOW()" in query
+    # Read in UTC with each row's own clock (core.temp_role_clock).
+    assert expiry_utc_sql() + " > UTC_TIMESTAMP(6)" in query
     assert params == (11, 22, 50, 9)
 
 
@@ -509,6 +512,6 @@ async def test_concurrent_renewal_finishes_before_cleanup_revalidation(monkeypat
     assert await assignment
     await cleanup
 
-    assert cursor.grants == [{"id": 9, "expiring_date": renewed, "reason": "renewed"}]
+    assert cursor.grants == [{"id": 9, "expiring_date": local_to_utc(renewed), "reason": "renewed"}]
     member.remove_roles.assert_not_awaited()
     deleted.assert_not_called()
