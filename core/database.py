@@ -35,6 +35,7 @@ from core.runtime_config import (
     get_database_name,
 )
 from core.temp_role_locks import temp_role_lock
+from core.temp_role_clock import expiry_utc_sql, local_to_utc
 from core.xp_schema import check_voice_xp_schema
 from core.runtime_schema import check_startup_schema_table, check_form_schema, check_inventory_schema
 
@@ -5201,6 +5202,9 @@ async def _assignTempRoleLocked(
 ) -> bool:
     """Apply one temporary-role grant while its lifecycle lock is held."""
 
+    # Callers pass Coddy wall time (core.time_functions.now); stored as UTC.
+    expiring_date = local_to_utc(expiring_date)
+
     try:
         with pooled_connection() as cursor:
             cursor.execute(
@@ -5244,7 +5248,7 @@ async def _assignTempRoleLocked(
         with pooled_connection() as cursor:
             cursor.execute(
                 """
-                SELECT id, expiring_date, reason
+                SELECT id, """ + expiry_utc_sql() + """ AS expiring_date, reason
                 FROM user_temp_roles
                 WHERE disc_community_id = %s
                   AND disc_user_id = %s
@@ -5262,7 +5266,7 @@ async def _assignTempRoleLocked(
                     cursor.execute(
                         """
                         UPDATE user_temp_roles
-                        SET expiring_date = %s, reason = %s
+                        SET expiring_date = %s, expiry_clock = 'UTC', reason = %s
                         WHERE id = %s
                         """,
                         (expiring_date, reason, keeper["id"]),
@@ -5275,9 +5279,10 @@ async def _assignTempRoleLocked(
                     )
             else:
                 cursor.execute(
-                    "INSERT INTO user_temp_roles (disc_community_id, disc_user_id, role_id, expiring_date, reason,"
-                    " community_id,guild_id,discord_user_id,grant_source,sync_status,role_added_by_bot)"
-                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'LEGACY', 'APPLIED', %s)",
+                    "INSERT INTO user_temp_roles (disc_community_id, disc_user_id, role_id, expiring_date,"
+                    " expiry_clock, reason, community_id,guild_id,discord_user_id,grant_source,sync_status,"
+                    "role_added_by_bot)"
+                    " VALUES (%s, %s, %s, %s, 'UTC', %s, %s, %s, %s, 'LEGACY', 'APPLIED', %s)",
                     (
                         discord_community_id,
                         discord_user_id,
@@ -5323,9 +5328,9 @@ def getExpiringTempRoles(guild_id:int):
             FROM user_temp_roles
             JOIN user_discord ON user_temp_roles.disc_user_id = user_discord.id
             WHERE user_temp_roles.disc_community_id = %s
-              AND user_temp_roles.expiring_date <= NOW()
+              AND """ + expiry_utc_sql("user_temp_roles") + """ <= UTC_TIMESTAMP(6)
               AND user_temp_roles.grant_source='LEGACY' AND user_temp_roles.status='ACTIVE'
-            ORDER BY user_temp_roles.expiring_date ASC, user_temp_roles.id ASC
+            ORDER BY """ + expiry_utc_sql("user_temp_roles") + """ ASC, user_temp_roles.id ASC
             """,
             (community["id"],),
         )
@@ -5347,7 +5352,7 @@ def hasActiveTempRoleSibling(
               AND disc_user_id = %s
               AND role_id = %s
               AND id <> %s
-              AND expiring_date > NOW() AND status='ACTIVE' AND grant_source='LEGACY'
+              AND """ + expiry_utc_sql() + """ > UTC_TIMESTAMP(6) AND status='ACTIVE' AND grant_source='LEGACY'
             LIMIT 1
             """,
             (discord_community_id, discord_user_id, role_id, excluded_id),
@@ -5359,7 +5364,8 @@ def getTempRoleExpirationState(temp_role_id: int) -> dict | None:
     with pooled_connection() as cursor:
         cursor.execute(
             """
-            SELECT expiring_date, expiring_date <= NOW() AS is_expired
+            SELECT """ + expiry_utc_sql() + """ AS expiring_date,
+                   """ + expiry_utc_sql() + """ <= UTC_TIMESTAMP(6) AS is_expired
             FROM user_temp_roles
             WHERE id = %s AND grant_source='LEGACY' AND status='ACTIVE'
             """,
