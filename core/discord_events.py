@@ -65,7 +65,6 @@ async def logWarn(
         return
 
     log = user_log("Warn aplicado", discord.Color.orange(), member)
-    log.add_member()
     log.add_block("Total de warns", str(warnings_count))
     log.add_block("Motivo", reason or "N/A")
     log.add_authors({moderator.id: ()})
@@ -94,7 +93,6 @@ async def logBan(
         return
 
     log = user_log("Ban aplicado", discord.Color.red(), user)
-    log.add_member()
     log.add_block("Motivo", reason or "N/A")
     log.add_block(
         "Válido até",
@@ -272,7 +270,6 @@ async def logMute(
     mute_period = _format_mute_period(mute_until, moment=moment)
 
     log = user_log("Castigo aplicado (mute)", discord.Color.dark_gold(), member)
-    log.add_member()
     log.add_block("Motivo", reason)
     log.add_block("Período", mute_period)
     if moderator is not None:
@@ -581,7 +578,7 @@ async def logMessageDelete(
     if getattr(message, "attachments", None):
         log.add_block(
             "Anexos da mensagem",
-            _format_attachments(message.attachments),
+            _format_attachments(message.attachments, 950),
         )
 
     if deleter is not None:

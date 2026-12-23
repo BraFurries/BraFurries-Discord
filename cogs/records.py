@@ -212,7 +212,7 @@ class RecordsCog(commands.Cog):
 
         channel_logs = self.call_logs.get(channel_id, {})
         if not channel_logs:
-            log.blocks.append("(sem sessões registradas)")
+            log.body = "(sem sessões registradas)"
             return log
 
         lines: list[str] = []
@@ -229,7 +229,7 @@ class RecordsCog(commands.Cog):
             periods = " / ".join(formatted_intervals)
             lines.append(f"**{display_name}** ({mention})\nPeríodos: {periods}")
 
-        log.blocks.append("\n\n".join(lines))
+        log.body = "\n\n".join(lines)
         return log
 
     def _is_voice_like_channel(self, channel: discord.abc.GuildChannel | None) -> bool:
@@ -272,15 +272,16 @@ class RecordsCog(commands.Cog):
             try:
                 try:
                     self.call_log_messages[channel_id] = await write_log(destination, logs, message_id)
-                except discord.NotFound:
-                    # Deleted, or left in the previous destination: start a new message.
+                except discord.HTTPException as exc:
+                    # 404: deleted, or left in the previous destination. 400: a message in the
+                    # short-lived components format, which cannot go back to an embed.
+                    if message_id is None or exc.status not in (400, 404):
+                        raise
                     self.call_log_messages.pop(channel_id, None)
-                    if message_id is not None:
-                        self.call_log_messages[channel_id] = await write_log(destination, logs)
-            except discord.HTTPException as exc:
-                # Refused for good; other failures keep the message for the next update.
-                if exc.status == 400:
-                    self.call_log_messages.pop(channel_id, None)
+                    self.call_log_messages[channel_id] = await write_log(destination, logs)
+            except discord.HTTPException:
+                # Keep the message, if any, for the next update.
+                pass
             except (aiohttp.ClientError, OSError, RuntimeError):
                 pass
         self._persist_call_log_state(guild.id, channel_id)

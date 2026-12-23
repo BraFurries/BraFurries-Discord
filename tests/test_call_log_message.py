@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import discord
+import pytest
 
 import cogs.records as record_module
 
@@ -31,21 +32,17 @@ def test_first_refresh_sends_and_the_next_ones_edit(monkeypatch):
     messages, write = refresh(monkeypatch, None, 900)
     assert messages == {7: 900} and write.await_args.args[2] is None
     [log] = write.await_args.args[1]
-    assert log.title == "Call (Canal 7)" and log.blocks == ["**Titio** (<@5>)\nPeríodos: 10:00 - agora"]
+    assert log.title == "Call (Canal 7)" and log.body == "**Titio** (<@5>)\nPeríodos: 10:00 - agora"
     messages, write = refresh(monkeypatch, 900, 900)
     assert messages == {7: 900} and write.await_args.args[2] == 900
 
 
-def test_deleted_message_is_replaced(monkeypatch):
-    messages, write = refresh(monkeypatch, 900, failure(discord.NotFound, 404), 901)
+@pytest.mark.parametrize("error", [failure(discord.NotFound, 404), failure(discord.HTTPException, 400)])
+def test_deleted_or_incompatible_message_is_replaced(monkeypatch, error):
+    messages, write = refresh(monkeypatch, 900, error, 901)
     assert messages == {7: 901} and write.await_count == 2
 
 
 def test_temporary_failure_keeps_the_message(monkeypatch):
     messages, _ = refresh(monkeypatch, 900, failure(discord.HTTPException, 503))
     assert messages == {7: 900}
-
-
-def test_refused_message_is_forgotten(monkeypatch):
-    messages, _ = refresh(monkeypatch, 900, failure(discord.HTTPException, 400))
-    assert messages == {}

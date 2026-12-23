@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import discord
 import pytest
 
-from core.log_layout import IS_COMPONENTS_V2, LogLayout, user_label, user_log, write_log
+from core.log_layout import DIVIDER, LogLayout, user_label, user_log, write_log
 
 
 def person(ident=5, name="titioderg", display="Titio"):
@@ -16,15 +16,10 @@ def person(ident=5, name="titioderg", display="Titio"):
                            display_avatar=SimpleNamespace(url="https://cdn.example/a.png"))
 
 
-def destination(*results):
-    request = AsyncMock(side_effect=results or None, return_value={"id": "900"})
-    return SimpleNamespace(id=30, _state=SimpleNamespace(http=SimpleNamespace(request=request))), request
-
-
 def authors(entries):
     log = user_log("Teste", discord.Color.red(), person())
     log.add_authors(entries)
-    return log.blocks[0].removeprefix("**Feito por**\n") if log.blocks else None
+    return dict(log.blocks).get("Feito por")
 
 
 def test_header_has_name_and_username_once():
@@ -32,7 +27,7 @@ def test_header_has_name_and_username_once():
     assert user_label(person(display="titioderg")) == "titioderg"
     assert user_label(discord.Object(id=9)) == "Usuário 9"
     log = user_log("Teste", discord.Color.red(), discord.Object(id=9))
-    assert log.header == "**Usuário 9**\n### Teste" and log.avatar_url is None
+    assert log.to_embed().author.name == "Usuário 9" and log.avatar_url is None
 
 
 def test_authors_only_when_someone_else_took_part():
@@ -46,49 +41,39 @@ def test_line_splits_what_happened_from_the_details():
     log = user_log("Mensagem editada", discord.Color.gold(), person())
     log.top.append("Canal: <#3>")
     log.add_block("Antes", "a")
-    box = log.to_component()
-    assert [part["type"] for part in box["components"]] == [9, 14, 10, 10]
-    assert box["components"][0]["components"][0]["content"].endswith("### Mensagem editada\nCanal: <#3>")
-    assert box["components"][0]["accessory"]["media"]["url"] == "https://cdn.example/a.png"
-    assert box["components"][-1]["content"].startswith("-# <@5> • ID: 5 • <t:")
+    log.add_block("Depois", "b")
+    embed = log.to_embed()
+    assert embed.author.name == "Titio (titioderg)" and embed.author.icon_url and embed.author.url is None
+    assert embed.description == f"Canal: <#3>\n{DIVIDER}"
+    assert [(item.name, item.value) for item in embed.fields] == [("Antes", "a"), ("Depois", "b\n-# <@5>")]
+    assert embed.footer.text == "ID: 5"
 
 
-def test_text_never_passes_the_limit_and_keeps_the_footer():
+def test_member_line_follows_the_list_when_there_are_no_details():
     log = user_log("Teste", discord.Color.red(), person())
-    for _ in range(6):
-        log.add_block("Campo", "x" * 5000)
-    assert sum(map(len, log.texts())) <= 4000 and "ID: 5" in log.texts()[-1]
+    log.body = "lista"
+    assert log.to_embed().description == f"{DIVIDER}\nlista\n-# <@5>"
+    call = LogLayout("Call (Geral)", discord.Color.blurple(), body="x" * 9000).to_embed()
+    assert len(call.description) <= 4096 and call.author.name is None and call.footer.text is None
 
 
-def test_send_and_edit_never_notify_anyone():
-    channel, request = destination()
-    log = LogLayout("Call (Geral)", discord.Color.blurple(), blocks=["**Titio** (<@5>)"])
+def test_long_code_does_not_swallow_the_member_line():
+    log = user_log("Teste", discord.Color.red(), person())
+    log.add_block("Depois", "```" + "x" * 5000 + "```")
+    [item] = log.to_embed().fields
+    assert len(item.value) <= 1024 and item.value.endswith("…\n```\n-# <@5>")
+
+
+def test_send_and_edit():
+    partial = SimpleNamespace(edit=AsyncMock())
+    channel = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=900)),
+                              get_partial_message=Mock(return_value=partial))
+    log = LogLayout("Call (Geral)", discord.Color.blurple(), body="**Titio** (<@5>)")
     assert asyncio.run(write_log(channel, [log])) == 900
-    asyncio.run(write_log(channel, [log], 900))
-    (sent, edited) = request.await_args_list
-    assert sent.args[0].method == "POST" and edited.args[0].url.endswith("/channels/30/messages/900")
-    for call in (sent, edited):
-        assert call.kwargs["json"]["flags"] == IS_COMPONENTS_V2
-        assert call.kwargs["json"]["allowed_mentions"] == {"parse": []}
-    assert "embeds" not in sent.kwargs["json"] and edited.kwargs["json"]["embeds"] == []
-
-
-def test_refused_layout_falls_back_to_an_embed():
-    refused = discord.HTTPException(SimpleNamespace(status=400, reason="Bad Request"), "invalid")
-    channel, request = destination(refused, {"id": "901"})
-    log = user_log("Mensagem editada", discord.Color.gold(), person())
-    log.add_block("Antes", "a")
-    assert asyncio.run(write_log(channel, [log])) == 901
-    payload = request.await_args.kwargs["json"]
-    assert "flags" not in payload and "**Antes**" in payload["embeds"][0]["description"]
-
-
-def test_other_failures_are_not_hidden():
-    denied = discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "no")
-    channel, request = destination(denied)
-    with pytest.raises(discord.Forbidden):
-        asyncio.run(write_log(channel, [user_log("Teste", discord.Color.red(), person())]))
-    assert request.await_count == 1
+    assert channel.send.await_args.kwargs["allowed_mentions"].users is False
+    assert asyncio.run(write_log(channel, [log], 900)) == 900
+    channel.get_partial_message.assert_called_once_with(900)
+    assert len(partial.edit.await_args.kwargs["embeds"]) == 1
 
 
 def load_events():
@@ -132,9 +117,9 @@ def test_every_user_log_shares_the_layout(kind):
         asyncio.run(calls[kind]())
     [log] = write.await_args.args[1]
     top = {"profile": [], "edit": ["Canal: <#3>", "[Abrir mensagem](https://discord.com/x)"],
-           "delete": ["Canal: <#3>"]}.get(kind, ["Membro: <@5>"])
+           "delete": ["Canal: <#3>"]}.get(kind, [])
     assert log.top == top and log.label == "Titio (titioderg)"
-    assert ("<@5>" in log.footer) is (kind in {"profile", "edit", "delete"})
+    assert "Membro" not in str(log.to_embed().to_dict())
     expected = {"warn": "<@77>", "ban": "<@77>", "mute": "<@77>", "mute_unknown": "Desconhecido"}.get(kind)
-    assert (f"**Feito por**\n{expected}" in log.blocks) is (expected is not None)
+    assert dict(log.blocks).get("Feito por") == expected
     assert abs(discord.utils.utcnow() - log.created_at) < timedelta(minutes=1)
