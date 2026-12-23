@@ -289,3 +289,48 @@ def test_inventory_shows_active_and_equippable_roles_even_without_items():
     assert "<@&67> — Aniversário · termina <t:" in fields["⏳ Cargos temporários ativos"]
     assert fields["🎨 Cargos equipáveis"].startswith("1 de 2 equipado.")
     assert embed.description == "Nenhum item no inventário."
+
+
+# ------------------------------------------------------------------ purchase requirements
+
+def test_requirements_list_what_is_missing():
+    item = {"required_min_level": 10, "required_role_id": 66, "required_role_guild_id": 9}
+    assert database.missing_purchase_requirements(item, guild_id=9, member_role_ids={66}, level=10) == []
+    assert database.missing_purchase_requirements(item, guild_id=9, member_role_ids=set(), level=3) == [
+        "ter o cargo <@&66>", "estar no nível 10 (você está no 3)"]
+    # The role belongs to another server of the community: buy it there.
+    assert database.missing_purchase_requirements(item, guild_id=8, member_role_ids={66}, level=50) == [
+        "comprar no servidor onde o cargo exigido existe"]
+    assert database.missing_purchase_requirements({}, guild_id=9, member_role_ids=set(), level=0) == []
+
+
+def test_purchase_checks_requirements_before_charging(buy, monkeypatch):
+    item = {**EQUIPPABLE, "required_min_level": 10, "required_role_id": None, "required_role_guild_id": None}
+    with pytest.raises(ValueError, match="estar no nível 10 \\(você está no 4\\)"):
+        _, cursor = buy(dict(item), [{"current_level": 4}])
+    # Reaching the level lets the same purchase through, charged once.
+    result, cursor = buy(dict(item), [{"current_level": 12}, None, {"id": 1, "bank_balance": 300}])
+    assert result["owned_role"]["role_id"] == 66
+    assert len(_queries(cursor, "UPDATE user_economy SET bank_balance")) == 1
+
+
+def test_role_requirement_uses_the_members_roles(monkeypatch):
+    monkeypatch.setattr(database, "includeUser", lambda *_a, **_k: 42)
+    monkeypatch.setattr(database, "_ensure_user_inventory_schema", lambda _c: None)
+    item = {**TEMPORARY, "required_role_id": 80, "required_role_guild_id": 9, "required_min_level": None}
+    cursor = Cursor(rows=[{"community_id": 3}, dict(item)])
+    monkeypatch.setattr(database, "pooled_connection", connection_for(cursor))
+    without = SimpleNamespace(id=700, roles=[SimpleNamespace(id=1)])
+    with pytest.raises(ValueError, match="ter o cargo <@&80>"):
+        database.purchase_community_store_item(9, without, 5, 1)
+    assert not _queries(cursor, "UPDATE user_economy")
+
+
+def test_store_shows_requirements():
+    with patch("mysql.connector.pooling.MySQLConnectionPool"):
+        from cogs.economy import _requirements_text
+    assert _requirements_text({}, 9) == ""
+    assert _requirements_text({"required_min_level": 10, "required_role_id": 66, "required_role_guild_id": 9}, 9) == \
+        "🔒 Requer: nível 10 · cargo <@&66>"
+    assert _requirements_text({"required_role_id": 66, "required_role_guild_id": 8, "required_role_name": "Ativo"}, 9) == \
+        "🔒 Requer: cargo Ativo (só no servidor desse cargo)"
