@@ -49,6 +49,7 @@ from core.notifications import notify_owner_and_user
 from core.panel_links import moved_to_panel_message
 from core.guild_welcome import SITE_URL
 from core import store_roles
+from core.active_roles import list_active_temporary_roles
 
 
 BETTING_EMOJIS = ["🍒", "🍋", "🍉", "⭐", "💎", "🍀", "🎲", "🍇", "🍓", "🍍"]
@@ -408,11 +409,20 @@ class InventoryNavigationButton(ui.Button):
 class InventoryView(ui.View):
     """Exibe o inventário do usuário com suporte a paginação e uso de serviços."""
 
-    def __init__(self, interaction: Interaction, inventory: list[dict[str, Any]]):
+    def __init__(
+        self,
+        interaction: Interaction,
+        inventory: list[dict[str, Any]],
+        active_roles: Optional[list[dict[str, Any]]] = None,
+        owned_roles: Optional[list[dict[str, Any]]] = None,
+    ):
         super().__init__(timeout=300)
         self.owner = interaction.user
         self.guild = interaction.guild
         self.inventory = inventory
+        self.active_roles = active_roles or []
+        self.owned_roles = owned_roles or []
+        self.opened_at = datetime.now(timezone.utc)
         self.per_page = 5
         self.page = 0
         self.message: Message | None = None
@@ -440,9 +450,12 @@ class InventoryView(ui.View):
         if self.status_message:
             embed.description = self.status_message
 
+        self._add_role_fields(embed)
+
         entries = self._get_page_entries()
         if not entries:
-            embed.description = "Seu inventário está vazio no momento."
+            if not embed.description:
+                embed.description = "Nenhum item no inventário." if embed.fields else "Seu inventário está vazio no momento."
             return embed
 
         for entry in entries:
@@ -516,6 +529,26 @@ class InventoryView(ui.View):
             )
 
         return embed
+
+    def _add_role_fields(self, embed: Embed) -> None:
+        """Roles in effect right now: temporary ones with their end, equippables in short."""
+
+        if self.active_roles:
+            lines = []
+            for role in self.active_roles[:10]:
+                ends = int((self.opened_at + timedelta(seconds=int(role["remaining_seconds"]))).timestamp())
+                lines.append(f"<@&{role['role_id']}> — {role['origin']} · termina <t:{ends}:R>")
+            if len(self.active_roles) > 10:
+                lines.append(f"…e mais {len(self.active_roles) - 10}.")
+            embed.add_field(name="⏳ Cargos temporários ativos", value="\n".join(lines)[:1024], inline=False)
+        if self.owned_roles:
+            equipped = sum(1 for role in self.owned_roles if role.get("equipped"))
+            total = len(self.owned_roles)
+            embed.add_field(
+                name="🎨 Cargos equipáveis",
+                value=f"{equipped} de {total} equipado{'s' if equipped != 1 else ''}. Use `/eco cargos` para trocar.",
+                inline=False,
+            )
 
     async def _refresh_message(self) -> None:
         if self.message is not None:
@@ -2020,14 +2053,25 @@ class EconomyCog(EconomyErrorNotifier, commands.GroupCog, name="eco"):
             )
             return
 
-        if not inventory:
+        active_roles = await asyncio.to_thread(
+            list_active_temporary_roles, interaction.guild.id, interaction.user.id
+        )
+        try:
+            owned_roles = await asyncio.to_thread(
+                store_roles.list_member_roles, interaction.guild.id, interaction.user
+            )
+        except Exception:
+            logging.exception("Falha ao listar cargos equipáveis no inventário")
+            owned_roles = []
+
+        if not inventory and not active_roles and not owned_roles:
             await interaction.followup.send(
                 "Seu inventário está vazio no momento.",
                 ephemeral=True,
             )
             return
 
-        view = InventoryView(interaction, inventory)
+        view = InventoryView(interaction, inventory, active_roles, owned_roles)
         message = await interaction.followup.send(
             embed=view.build_embed(),
             view=view,

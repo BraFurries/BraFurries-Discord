@@ -214,3 +214,78 @@ def test_member_choice_is_scoped_to_their_own_rows(monkeypatch):
     monkeypatch.setattr(store_roles, "_connection", connection_for(cursor))
     store_roles.requeue_member(9, 700)
     assert "equipped = 1" in cursor.executed[0][0] and cursor.executed[0][1] == (9, 700)
+
+
+# ------------------------------------------------------------------ active roles in the inventory
+
+with patch("mysql.connector.pooling.MySQLConnectionPool"):
+    from core import active_roles
+
+
+@pytest.mark.parametrize("reason, label", [
+    ("Compra na loja do Coddy: Destaque", "Loja: Destaque"),
+    ("Prêmio do sorteio: Natal", "Sorteio: Natal"),
+    ("Aniversário", "Aniversário"),
+    ("Bump Individual Reward", "Recompensa de bump"),
+    ("Bump Monthly Top 3 Reward", "Top 3 do bump no mês"),
+    ("castigo por spam no geral", "Dado pela equipe"),
+    (None, "Dado pela equipe"),
+])
+def test_origin_never_exposes_staff_reasons(reason, label):
+    assert active_roles.origin_label(reason) == label
+
+
+class ListCursor(Cursor):
+    def __init__(self, rows):
+        super().__init__()
+        self.all = rows
+
+    def fetchall(self):
+        return self.all
+
+
+def test_active_roles_keep_the_longest_grant_per_role(monkeypatch):
+    cursor = ListCursor([
+        {"role_id": 67, "reason": "Aniversário", "remaining_seconds": 259200},
+        {"role_id": 66, "reason": "Compra na loja do Coddy: Destaque", "remaining_seconds": 7200},
+        {"role_id": 67, "reason": "Bump Individual Reward", "remaining_seconds": 60},
+    ])
+    monkeypatch.setattr(active_roles, "_connection", connection_for(cursor))
+    assert active_roles.list_active_temporary_roles(9, 700) == [
+        {"role_id": 67, "origin": "Aniversário", "remaining_seconds": 259200},
+        {"role_id": 66, "origin": "Loja: Destaque", "remaining_seconds": 7200},
+    ]
+    query, params = cursor.executed[0]
+    assert params == (9, 700)
+    # Each source is measured with the clock it expires with; Portaria access roles are left out.
+    assert "TIMESTAMPDIFF(SECOND, NOW()" in query and "TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(6)" in query
+    assert "visitante_role_id" in query and "acesso_provisorio_role_id" in query
+
+
+def test_active_roles_fail_quietly(monkeypatch):
+    @contextmanager
+    def broken():
+        raise RuntimeError("db down")
+        yield
+    monkeypatch.setattr(active_roles, "_connection", broken)
+    assert active_roles.list_active_temporary_roles(9, 700) == []
+
+
+def test_inventory_shows_active_and_equippable_roles_even_without_items():
+    with patch("mysql.connector.pooling.MySQLConnectionPool"):
+        from cogs.economy import InventoryView
+
+    async def build():
+        interaction = SimpleNamespace(user=SimpleNamespace(display_name="Ana", id=700), guild=SimpleNamespace(id=9))
+        view = InventoryView(
+            interaction, [],
+            [{"role_id": 67, "origin": "Aniversário", "remaining_seconds": 3600}],
+            [{"equipped": 1}, {"equipped": 0}],
+        )
+        return view.build_embed()
+
+    embed = asyncio.run(build())
+    fields = {field.name: field.value for field in embed.fields}
+    assert "<@&67> — Aniversário · termina <t:" in fields["⏳ Cargos temporários ativos"]
+    assert fields["🎨 Cargos equipáveis"].startswith("1 de 2 equipado.")
+    assert embed.description == "Nenhum item no inventário."
