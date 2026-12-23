@@ -31,8 +31,12 @@ def buffer():
     return RoleChangeBuffer(clock), clock
 
 
-def guild(*missing):
-    return SimpleNamespace(id=1, get_role=lambda ident: None if ident in missing else role(ident))
+def diff(*lines):
+    return "```diff\n" + "\n".join(lines) + "\n```"
+
+
+def fields(embed):
+    return {item.name: item.value for item in embed.fields}
 
 
 def test_type_is_offered_by_the_configuration_screens():
@@ -48,7 +52,7 @@ def test_quick_changes_leave_together_after_the_quiet_period():
     assert pending.take(1) == []
     clock.now = 25
     [entry] = pending.take(1)
-    assert [(ident, added) for ident, _, added in entry.moves()] == [(2, True), (3, True), (1, False)]
+    assert build_role_change_embed(entry).description == diff("+ Cargo 2", "+ Cargo 3", "- Cargo 1")
     assert pending.next_due(1) is None
 
 
@@ -62,10 +66,11 @@ def test_constant_changes_are_not_held_forever():
 
 def test_role_given_and_taken_back_is_still_reported():
     pending, clock = buffer()
-    pending.record(member([]), member([9]))
-    pending.record(member([9]), member([]))
+    pending.record(member([8]), member([9]))
+    pending.record(member([9]), member([8]))
     [entry] = pending.take(1, everything=True)
-    assert build_role_change_embed(guild(), entry).description == "➕ <@&9>\n➖ <@&9>\n-# <@5>"
+    assert build_role_change_embed(entry).description == diff(
+        "+ Cargo 9", "- Cargo 9", "- Cargo 8", "+ Cargo 8")
 
 
 def test_other_member_updates_and_author_only_entries_send_nothing():
@@ -83,16 +88,26 @@ def test_servers_never_mix():
     assert list(entry.roles) == [1] and pending.guild_ids() == [2]
 
 
-def test_embed_names_authors_and_deleted_roles():
+def test_embed_names_authors_and_roles():
     pending, _ = buffer()
     pending.record_author(1, 5, 77, "Compra na loja")
     pending.record(member([]), member([1, 2]))
     pending.record_author(1, 5, 77, "Compra na loja")
     [entry] = pending.take(1, everything=True)
-    embed = build_role_change_embed(guild(2), entry)
-    assert embed.description == "➕ <@&1>\n➕ Cargo 2\n-# <@5> · por <@77> (Compra na loja)" and embed.fields == []
+    embed = build_role_change_embed(entry)
+    assert embed.description == diff("+ Cargo 1", "+ Cargo 2")
+    assert fields(embed) == {"Feito por": "<@77>: Compra na loja"}
     assert embed.author.name == "Patinha (patinha)"
     assert embed.footer.text == "ID: 5"
+
+
+def test_role_name_cannot_close_the_block():
+    pending, _ = buffer()
+    after = member([])
+    after.roles = [SimpleNamespace(id=1, name="```\n@everyone")]
+    pending.record(member([]), after)
+    [entry] = pending.take(1, everything=True)
+    assert build_role_change_embed(entry).description == diff("+ ˋˋˋ @everyone")
 
 
 def test_limits_of_discord_are_respected():
@@ -100,7 +115,7 @@ def test_limits_of_discord_are_respected():
     many = [10**18 + i for i in range(120)]
     for ident in range(25):
         pending.record(member([], ident=ident + 1), member(many, ident=ident + 1))
-    embeds = [build_role_change_embed(guild(), entry) for entry in pending.take(1, everything=True)]
+    embeds = [build_role_change_embed(entry) for entry in pending.take(1, everything=True)]
     assert all(len(embed.description) <= 4096 and "e mais" in embed.description for embed in embeds)
     messages = pack_embeds(embeds)
     assert sum(map(len, messages)) == 25
@@ -119,7 +134,7 @@ def unload_with_one_change(config):
     channel = SimpleNamespace(send=AsyncMock())
 
     async def run():
-        cog = module.RoleLogsCog(SimpleNamespace(get_guild=lambda _ident: guild()))
+        cog = module.RoleLogsCog(SimpleNamespace(get_guild=lambda ident: SimpleNamespace(id=ident)))
         with patch.object(module, "resolve_log_target", AsyncMock(return_value=channel)):
             await cog.on_member_update(member([]), member([4]))
             await cog.on_audit_log_entry_create(SimpleNamespace(
@@ -137,7 +152,7 @@ def test_pending_changes_are_sent_on_shutdown_without_pinging():
     send = unload_with_one_change({"enabled": 1, "log_channel": 30})
     send.assert_awaited_once()
     [embed] = send.await_args.kwargs["embeds"]
-    assert embed.description == "➕ <@&4>\n-# <@5> · por <@77>"
+    assert embed.description == diff("+ Cargo 4") and fields(embed) == {"Feito por": "<@77>"}
     assert send.await_args.kwargs["allowed_mentions"].roles is False
 
 
@@ -150,7 +165,7 @@ def test_worker_sends_by_itself_and_finishes():
     channel = SimpleNamespace(send=AsyncMock())
 
     async def run():
-        cog = module.RoleLogsCog(SimpleNamespace(get_guild=lambda _ident: guild()))
+        cog = module.RoleLogsCog(SimpleNamespace(get_guild=lambda ident: SimpleNamespace(id=ident)))
         clock = Clock()
         cog.buffer.clock = clock
 

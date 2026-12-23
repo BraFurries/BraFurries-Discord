@@ -3,6 +3,7 @@ import math
 import discord
 from datetime import datetime, timedelta, timezone
 from core.time_functions import now, timezone_offset
+from core.user_log_embed import add_authors, user_log
 
 from core.database import getLogConfig, getStaffRoles as getStaffRoleIds
 
@@ -35,13 +36,7 @@ async def logProfileChange(bot: discord.Client, guild: discord.Guild, user: disc
     if channel is None:
         return
 
-    embed = discord.Embed(
-        title="Alteração de perfil",
-        color=discord.Color.blurple(),
-        timestamp=now()
-    )
-    embed.set_author(name=str(user), icon_url=user.display_avatar.url)
-    embed.set_footer(text=f"ID: {user.id}")
+    embed = user_log("Alteração de perfil", discord.Color.blurple(), user)
 
     for field, (before_value, after_value) in changes.items():
         embed.add_field(
@@ -70,16 +65,10 @@ async def logWarn(
     if channel is None:
         return
 
-    embed = discord.Embed(
-        title="Warn aplicado",
-        color=discord.Color.orange(),
-        timestamp=now(),
-    )
-    embed.add_field(name="Membro", value=f"{member.mention}", inline=True)
+    embed = user_log("Warn aplicado", discord.Color.orange(), member)
     embed.add_field(name="Total de warns", value=str(warnings_count), inline=True)
-    embed.add_field(name="Moderador", value=moderator.mention, inline=False)
     embed.add_field(name="Motivo", value=reason or "N/A", inline=False)
-    embed.set_footer(text=f"ID: {member.id}")
+    add_authors(embed, member.id, {moderator.id: ()})
 
     if isinstance(channel, (discord.TextChannel, discord.Thread)):
         await channel.send(embed=embed)
@@ -104,13 +93,7 @@ async def logBan(
     if channel is None:
         return
 
-    embed = discord.Embed(
-        title="Ban aplicado",
-        color=discord.Color.red(),
-        timestamp=now(),
-    )
-    embed.add_field(name="Membro", value=user.mention, inline=False)
-    embed.add_field(name="Moderador", value=moderator.mention, inline=False)
+    embed = user_log("Ban aplicado", discord.Color.red(), user)
     embed.add_field(name="Motivo", value=reason or "N/A", inline=False)
     embed.add_field(
         name="Válido até",
@@ -133,7 +116,7 @@ async def logBan(
             ),
             inline=False,
         )
-    embed.set_footer(text=f"ID: {user.id}")
+    add_authors(embed, user.id, {moderator.id: ()})
 
     if isinstance(channel, (discord.TextChannel, discord.Thread)):
         await channel.send(embed=embed)
@@ -174,7 +157,7 @@ async def logIdentityBanPropagation(
     embed = discord.Embed(
         title="Ban propagado automaticamente",
         color=discord.Color.red(),
-        timestamp=now(),
+        timestamp=discord.utils.utcnow(),
     )
     embed.add_field(
         name="Gatilho",
@@ -288,21 +271,15 @@ async def logMute(
             reason = getattr(audit_entry, "reason", None)
 
     reason = (reason or "").strip() or "Não especificado"
-    moderator_display = (
-        moderator.mention if isinstance(moderator, discord.abc.User) else "Desconhecido"
-    )
     mute_period = _format_mute_period(mute_until, moment=moment)
 
-    embed = discord.Embed(
-        title="Castigo aplicado (mute)",
-        color=discord.Color.dark_gold(),
-        timestamp=moment or now(),
-    )
-    embed.add_field(name="Membro", value=member.mention, inline=True)
+    embed = user_log("Castigo aplicado (mute)", discord.Color.dark_gold(), member)
     embed.add_field(name="Motivo", value=reason, inline=False)
     embed.add_field(name="Período", value=mute_period, inline=False)
-    embed.add_field(name="Aplicado por", value=moderator_display, inline=True)
-    embed.set_footer(text=f"ID: {member.id}")
+    if moderator is not None:
+        add_authors(embed, member.id, {moderator.id: ()})
+    else:
+        embed.add_field(name="Feito por", value="Desconhecido", inline=False)
 
     if isinstance(channel, (discord.TextChannel, discord.Thread)):
         await channel.send(embed=embed)
@@ -482,14 +459,8 @@ async def logMessageEdit(before: discord.Message, after: discord.Message):
     if channel is None:
         return
 
-    embed = discord.Embed(
-        title="Mensagem editada",
-        color=discord.Color.gold(),
-        timestamp=now(),
-    )
-    embed.set_author(name=str(before.author), icon_url=before.author.display_avatar.url)
+    embed = user_log("Mensagem editada", discord.Color.gold(), before.author)
     embed.add_field(name="Canal", value=before.channel.mention, inline=True)
-    embed.add_field(name="Membro", value=before.author.mention, inline=True)
     embed.add_field(name="Mensagem", value=f"[Abrir mensagem]({after.jump_url})", inline=True)
     embed.add_field(name="Antes", value=_format_message_content(before.content), inline=False)
     if before.attachments:
@@ -505,7 +476,6 @@ async def logMessageEdit(before: discord.Message, after: discord.Message):
             value=_format_attachments(after.attachments),
             inline=False,
         )
-    embed.set_footer(text=f"ID: {before.author.id}")
 
     if isinstance(channel, (discord.TextChannel, discord.Thread)):
         await channel.send(embed=embed)
@@ -596,21 +566,10 @@ async def logMessageDelete(
             channel, before_message=message, before_id=getattr(payload, "message_id", None)
         )
 
-    if author is not None:
-        member_display = getattr(author, "mention", str(author))
-    else:
-        member_display = "Desconhecido"
     channel_display = channel.mention if hasattr(channel, "mention") else f"ID: {getattr(channel, 'id', 'N/A')}"
 
-    embed = discord.Embed(
-        title="Mensagem deletada",
-        color=discord.Color.red(),
-        timestamp=now(),
-    )
-    if author is not None:
-        embed.set_author(name=str(author), icon_url=author.display_avatar.url)
+    embed = user_log("Mensagem deletada", discord.Color.red(), author)
     embed.add_field(name="Canal", value=channel_display, inline=True)
-    embed.add_field(name="Membro", value=member_display, inline=True)
 
     if previous_message is not None:
         previous_link = f"[Abrir mensagem]({previous_message.jump_url})"
@@ -634,11 +593,8 @@ async def logMessageDelete(
             inline=False,
         )
 
-    if deleter and getattr(author, "id", None) is not None and deleter.id != author.id:
-        embed.add_field(name="Deletada por", value=deleter.mention, inline=False)
-
-    if author is not None:
-        embed.set_footer(text=f"ID: {author.id}")
+    if deleter is not None:
+        add_authors(embed, author.id, {deleter.id: ()})
 
     if isinstance(log_channel, (discord.TextChannel, discord.Thread)):
         await log_channel.send(embed=embed)

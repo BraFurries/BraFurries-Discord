@@ -74,7 +74,7 @@ class RoleLogsCog(commands.Cog):
             channel = await resolve_log_target(guild, config["log_channel"])
             if channel is None:
                 return
-            for embeds in pack_embeds(build_role_change_embed(guild, entry) for entry in entries):
+            for embeds in pack_embeds(build_role_change_embed(entry) for entry in entries):
                 await channel.send(embeds=embeds, allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException as exc:
             logger.warning("Role change log not sent: guild=%s status=%s", guild_id, exc.status)
