@@ -65,7 +65,6 @@ async def logWarn(
         return
 
     log = user_log("Warn aplicado", discord.Color.orange(), member)
-    log.add_member()
     log.add_block("Total de warns", str(warnings_count))
     log.add_block("Motivo", reason or "N/A")
     log.add_authors({moderator.id: ()})
@@ -94,7 +93,6 @@ async def logBan(
         return
 
     log = user_log("Ban aplicado", discord.Color.red(), user)
-    log.add_member()
     log.add_block("Motivo", reason or "N/A")
     log.add_block(
         "Válido até",
@@ -272,7 +270,6 @@ async def logMute(
     mute_period = _format_mute_period(mute_until, moment=moment)
 
     log = user_log("Castigo aplicado (mute)", discord.Color.dark_gold(), member)
-    log.add_member()
     log.add_block("Motivo", reason)
     log.add_block("Período", mute_period)
     if moderator is not None:
@@ -463,7 +460,7 @@ async def logMessageEdit(before: discord.Message, after: discord.Message):
         return
 
     log = user_log("Mensagem editada", discord.Color.gold(), before.author)
-    log.top += [f"Canal: {before.channel.mention}", f"[Abrir mensagem]({after.jump_url})"]
+    log.top.append(f"{before.channel.mention} > [Ver mensagem]({after.jump_url})")
     log.add_block("Antes", _format_message_content(before.content))
     if before.attachments:
         log.add_block(
@@ -569,10 +566,9 @@ async def logMessageDelete(
     channel_display = channel.mention if hasattr(channel, "mention") else f"ID: {getattr(channel, 'id', 'N/A')}"
 
     log = user_log("Mensagem deletada", discord.Color.red(), author)
-    log.top.append(f"Canal: {channel_display}")
 
-    if previous_message is not None:
-        log.top.append(f"[Abrir mensagem anterior]({previous_message.jump_url})")
+    previous_link = f" > [Mensagem anterior]({previous_message.jump_url})" if previous_message is not None else ""
+    log.top.append(f"{channel_display}{previous_link}")
 
     log.add_block(
         "Conteúdo",

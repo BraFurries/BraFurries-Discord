@@ -93,8 +93,8 @@ def test_embed_names_authors_and_roles():
     [entry] = pending.take(1, everything=True)
     log = build_role_change_log(entry)
     assert log.blocks == [diff("+ Cargo 1", "+ Cargo 2"), "**Feito por**\n<@77>: Compra na loja"]
-    assert log.header == "**Patinha (patinha)**\n### Alteração de cargos\nMembro: <@5>"
-    assert log.footer.startswith("-# ID: 5 • <t:")
+    assert log.header == "**Patinha (patinha)**\n### Alteração de cargos"
+    assert log.footer.startswith("-# <@5> • ID: 5 • <t:")
 
 
 def test_role_name_cannot_close_the_block():

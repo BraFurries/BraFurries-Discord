@@ -42,16 +42,11 @@ class LogLayout:
     user_id: int | None = None
     label: str = ""
     avatar_url: str | None = None
-    # Above the line: where it happened or to whom.
+    # Above the line: where it happened.
     top: list[str] = field(default_factory=list)
     # Below the line. Each one is its own component, so broken markdown never leaks into the next.
     blocks: list[str] = field(default_factory=list)
-    shows_member: bool = False
     created_at: datetime = field(default_factory=discord.utils.utcnow)
-
-    def add_member(self) -> None:
-        self.top.append(f"Membro: <@{self.user_id}>")
-        self.shows_member = True
 
     def add_block(self, name: str, value: str) -> None:
         self.blocks.append(f"**{name}**\n{_cut(value, MAX_BLOCK)}")
@@ -77,8 +72,7 @@ class LogLayout:
         if self.user_id is None:
             return ""
         # The mention opens the server profile; the timestamp follows each viewer's clock.
-        member = "" if self.shows_member else f"<@{self.user_id}> • "
-        return f"-# {member}ID: {self.user_id} • <t:{int(self.created_at.timestamp())}:f>"
+        return f"-# <@{self.user_id}> • ID: {self.user_id} • <t:{int(self.created_at.timestamp())}:f>"
 
     def texts(self) -> list[str]:
         """Header, blocks and footer, always within the text limit of one message."""

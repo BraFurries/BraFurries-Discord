@@ -105,7 +105,7 @@ async def no_audit(**_kwargs):
         yield entry
 
 
-@pytest.mark.parametrize("kind", ["profile", "warn", "ban", "mute", "mute_unknown", "edit", "delete"])
+@pytest.mark.parametrize("kind", ["profile", "warn", "ban", "mute", "mute_unknown", "edit", "delete", "delete_with_previous"])
 def test_every_user_log_shares_the_layout(kind):
     events = load_events()
     channel = Mock(spec=discord.TextChannel)
@@ -128,13 +128,15 @@ def test_every_user_log_shares_the_layout(kind):
         "edit": lambda: events.logMessageEdit(message("a"), message("b")),
         "delete": lambda: events.logMessageDelete(message("a")),
     }
-    with patch.object(events, "write_log", write):
+    previous = AsyncMock(return_value=message("antes") if kind == "delete_with_previous" else None)
+    calls["delete_with_previous"] = calls["delete"]
+    with patch.object(events, "write_log", write), patch.object(events, "_get_previous_message", previous):
         asyncio.run(calls[kind]())
     [log] = write.await_args.args[1]
-    top = {"profile": [], "edit": ["Canal: <#3>", "[Abrir mensagem](https://discord.com/x)"],
-           "delete": ["Canal: <#3>"]}.get(kind, ["Membro: <@5>"])
+    top = {"profile": [], "edit": ["<#3> > [Ver mensagem](https://discord.com/x)"],
+           "delete": ["<#3>"], "delete_with_previous": ["<#3> > [Mensagem anterior](https://discord.com/x)"]}.get(kind, [])
     assert log.top == top and log.label == "Titio (titioderg)"
-    assert ("<@5>" in log.footer) is (kind in {"profile", "edit", "delete"})
+    assert log.footer.startswith("-# <@5> • ID: 5 • ")
     expected = {"warn": "<@77>", "ban": "<@77>", "mute": "<@77>", "mute_unknown": "Desconhecido"}.get(kind)
     assert (f"**Feito por**\n{expected}" in log.blocks) is (expected is not None)
     assert abs(discord.utils.utcnow() - log.created_at) < timedelta(minutes=1)
