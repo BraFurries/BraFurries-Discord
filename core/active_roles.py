@@ -35,6 +35,8 @@ def origin_label(reason: str | None) -> str:
         return "Loja: " + text[len(STORE_PREFIX):].strip()
     if text.startswith(RAFFLE_PREFIX):
         return "Sorteio: " + text[len(RAFFLE_PREFIX):].strip()
+    if text.startswith("Recompensa do nível "):
+        return text
     return FIXED_ORIGINS.get(text, STAFF_ORIGIN)
 
 

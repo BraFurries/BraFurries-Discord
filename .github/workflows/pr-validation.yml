@@ -66,3 +66,62 @@ jobs:
           test "$(git -C .ci/database-baseline rev-parse HEAD)" = "0df5070079d26d18752282c642a9ff10037c8bfb"
           test "$(grep -c '^CREATE TABLE ' .ci/database-baseline/flyway/sql/baseline/B20261020_001__adopt_production_schema.sql)" -eq 107
           python -m pytest -q tests/test_disposable_database_baseline_contract.py
+
+  # Independent job: level rewards move coins, so they run against the reviewed schema.
+  level-rewards-mariadb:
+    name: Level rewards on disposable MariaDB
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      mariadb:
+        image: mariadb:10.6.28
+        env:
+          MARIADB_ROOT_PASSWORD: brf_levels_synthetic_password
+          MARIADB_DATABASE: brf_levels_disposable
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Checkout reviewed Database schema (read only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: BraFurries/BraFurries-Database
+          ref: 885811408dcdbbc3a6ea0575eeda7768f081b839 # V20261223_005 (level roles and rewards)
+          path: .ci/levels-db
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          python -m pip install pytest
+
+      - name: Apply the exact baseline and migrations
+        run: |
+          set -euo pipefail
+          db=.ci/levels-db/flyway/sql
+          load() { docker exec -i "${{ job.services.mariadb.id }}" mariadb -uroot -pbrf_levels_synthetic_password --default-character-set=utf8mb4 brf_levels_disposable < "$1"; }
+          load "$db/baseline/B20261020_001__adopt_production_schema.sql"
+          for file in $(ls "$db"/versioned/V*.sql | sort); do
+            [[ "$(basename "$file")" > "V20261020_001" ]] || continue
+            echo "$(basename "$file")"
+            load "$file"
+          done
+
+      - name: Verify delivery, idempotency and the starting point
+        env:
+          BRF_LEVEL_REWARDS_MARIADB: "true"
+          BOT_DATABASE_HOST: 127.0.0.1
+          BOT_DATABASE_USER: root
+          BOT_DATABASE_PASSWORD: brf_levels_synthetic_password
+          BOT_DATABASE_NAME: brf_levels_disposable
+        run: python -m pytest -q tests/test_level_rewards_mariadb.py

@@ -17,6 +17,21 @@ MAX_WAIT_SECONDS = 180.0
 LIST_LIMIT = 1500
 
 
+# (guild, member, role) -> until when. Mass adjustments made by Coddy itself would bury the log.
+_silenced: dict[tuple[int, int, int], float] = {}
+
+
+def silence_roles(guild_id: int, member_id: int, role_ids: list[int], seconds: float = 60.0) -> None:
+    moment = time.monotonic()
+    for key in [key for key, until in _silenced.items() if until < moment]:
+        del _silenced[key]
+    _silenced.update({(guild_id, member_id, role_id): moment + seconds for role_id in role_ids})
+
+
+def _is_silenced(guild_id: int, member_id: int, role_id: int) -> bool:
+    return _silenced.get((guild_id, member_id, role_id), 0.0) > time.monotonic()
+
+
 @dataclass
 class PendingRoleChange:
     member_id: int
@@ -63,6 +78,7 @@ class RoleChangeBuffer:
         new = {role.id: role.name for role in after.roles}
         moves = [(role_id, name, True) for role_id, name in new.items() if role_id not in old]
         moves += [(role_id, name, False) for role_id, name in old.items() if role_id not in new]
+        moves = [move for move in moves if not _is_silenced(after.guild.id, after.id, move[0])]
         if not moves:
             return False
         entry = self._entry(after.guild.id, after.id)

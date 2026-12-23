@@ -2111,12 +2111,13 @@ def reconcileGuildLevels(guild_id: int, batch_size: int = 500) -> dict[str, int 
                 cursor.execute(
                     """
                     UPDATE user_level
-                    SET current_level = %s
+                    SET current_level = %s, rewards_level = %s
                     WHERE id = %s
                       AND server_guild_id = %s
                       AND total_xp = %s
                     """,
-                    change,
+                    # A new curve is not an achievement: nothing to pay for this change.
+                    (change[0], *change),
                 )
                 if cursor.rowcount == 1:
                     updated += 1
@@ -3282,6 +3283,7 @@ def _grant_store_temporary_role_in(
     role_id: int,
     duration_seconds: int,
     item_name: str,
+    reason: str | None = None,
 ) -> dict:
     """Create or extend the buyer's temporary role grant inside the caller's transaction.
 
@@ -3291,7 +3293,7 @@ def _grant_store_temporary_role_in(
 
     if duration_seconds <= 0:
         raise ValueError("Duração inválida para o cargo da loja.")
-    reason = f"Compra na loja do Coddy: {item_name}".strip()[:200]
+    reason = (reason or f"Compra na loja do Coddy: {item_name}").strip()[:200]
     cursor.execute(
         """
         SELECT id FROM user_temp_roles
