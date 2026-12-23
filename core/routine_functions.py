@@ -9,6 +9,8 @@ from core.database import *
 from core.temp_role_locks import temp_role_lock
 from core.temporary_role_reconciler import has_active_manual_grant, transfer_legacy_expiration_to_manual
 from core.team_role_discord_reconciler import team_role_required
+from core.level_rewards import KEEP_REWARDS_LEVEL_SQL, describe_prizes, settle_level_rewards
+from core.level_roles import sync_member as sync_level_role
 from core.levels import level_from_total_xp
 from core.xp_policy import XpPolicy
 from core.runtime_config import get_optional_discord_snowflake
@@ -1555,6 +1557,58 @@ def _resolve_levelup_channel(
     return None
 
 
+async def handle_level_change(
+    member: discord.Member,
+    user_id: int,
+    previous_level: int,
+    new_level: int,
+    level_config: dict,
+    fallback_channel: discord.abc.Messageable | None = None,
+) -> None:
+    """Swap the level role, pay the rewards and announce. Never raises: the XP is already saved."""
+    if new_level == previous_level:
+        return
+    try:
+        await sync_level_role(member, new_level)
+    except Exception:
+        logging.exception("Cargo de nível fica para a próxima passagem: guild=%s user=%s", member.guild.id, member.id)
+    if new_level < previous_level:
+        return
+    reward_text = ""
+    try:
+        prizes = await asyncio.to_thread(settle_level_rewards, member.guild.id, user_id, member.id)
+        reward_text = await asyncio.to_thread(describe_prizes, member.guild.id, prizes)
+    except Exception:
+        logging.exception("Recompensa de nível fica para a próxima passagem: guild=%s user=%s", member.guild.id, member.id)
+
+    if not _levelup_warning_enabled(level_config):
+        return
+    destination_channel = _resolve_levelup_channel(member, level_config, fallback_channel)
+    if destination_channel is None:
+        logging.warning("Sem canal disponível para aviso de level up: guild=%s user=%s", member.guild.id, member.id)
+        return
+    level_message = _format_level_up_message(
+        level_config.get("levelUpMessage") or level_config.get("level_up_message"),
+        member,
+        previous_level,
+        new_level,
+    )
+    if reward_text:
+        level_message = f"{level_message}\n{reward_text}"
+    try:
+        await destination_channel.send(
+            sanitize_mentions(level_message)[:2000],
+            allowed_mentions=discord.AllowedMentions(users=False, roles=False, everyone=False, replied_user=False),
+        )
+    except Exception:
+        logging.exception(
+            "Falha ao enviar aviso de level up: guild=%s user=%s channel=%s",
+            member.guild.id,
+            member.id,
+            getattr(destination_channel, "id", "unknown"),
+        )
+
+
 async def _flush_pending_xp_once() -> None:
     async with _xp_buffer_lock:
         if not _xp_pending_buffer:
@@ -1568,7 +1622,6 @@ async def _flush_pending_xp_once() -> None:
         _xp_origin_channel_cache.clear()
     try:
         guild_batches: dict[int, list[tuple[int, int]]] = {}
-        announced_level_ups: set[tuple[int, int]] = set()
         for (guild_id, discord_user_id), xp_delta in pending:
             guild_batches.setdefault(guild_id, []).append((discord_user_id, xp_delta))
 
@@ -1639,9 +1692,9 @@ async def _flush_pending_xp_once() -> None:
                     return db_user_by_discord_id, previous_levels_by_user_id, {}
 
                 await cursor.executemany(
-                    """
+                    f"""
                     UPDATE user_level
-                    SET current_level = %s
+                    SET {KEEP_REWARDS_LEVEL_SQL}, current_level = %s
                     WHERE user_id = %s AND server_guild_id = %s
                     """,
                     level_updates,
@@ -1662,63 +1715,22 @@ async def _flush_pending_xp_once() -> None:
             discord_id_by_db_user = {v: k for k, v in db_user_by_discord_id.items()}
             for db_user_id, new_level in new_levels_by_user_id.items():
                 previous_level = previous_levels_by_user_id.get(db_user_id, 0)
-                if new_level <= previous_level:
+                if new_level == previous_level:
                     continue
 
                 discord_user_id = discord_id_by_db_user.get(db_user_id)
-                if discord_user_id is None:
-                    continue
-
-                dedup_key = (guild_id, discord_user_id)
-                if dedup_key in announced_level_ups:
-                    continue
-
                 member = cached_members.get((guild_id, discord_user_id))
                 if member is None:
                     continue
 
-                if not _levelup_warning_enabled(level_config):
-                    continue
-
-                destination_channel = _resolve_levelup_channel(
+                await handle_level_change(
                     member,
+                    db_user_id,
+                    previous_level,
+                    new_level,
                     level_config,
                     cached_origin_channels.get((guild_id, discord_user_id)),
                 )
-                if destination_channel is None:
-                    logging.warning(
-                        "Sem canal disponível para aviso de level up: guild=%s user=%s",
-                        guild_id,
-                        discord_user_id,
-                    )
-                    continue
-
-                level_message = _format_level_up_message(
-                    level_config.get("levelUpMessage") or level_config.get("level_up_message"),
-                    member,
-                    previous_level,
-                    new_level,
-                )
-                try:
-                    await destination_channel.send(
-                        sanitize_mentions(level_message),
-                        allowed_mentions=discord.AllowedMentions(
-                            users=False,
-                            roles=False,
-                            everyone=False,
-                            replied_user=False,
-                        ),
-                    )
-                except Exception:
-                    logging.exception(
-                        "Falha ao enviar aviso de level up: guild=%s user=%s channel=%s",
-                        guild_id,
-                        discord_user_id,
-                        getattr(destination_channel, "id", "unknown"),
-                    )
-                    continue
-
-                announced_level_ups.add(dedup_key)
     except Exception:
         async with _xp_buffer_lock:
             for key, xp_delta in pending:

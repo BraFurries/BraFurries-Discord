@@ -20,7 +20,9 @@ from core.database import (
     async_getUserId,
     async_includeUser,
 )
+from core.level_rewards import KEEP_REWARDS_LEVEL_SQL
 from core.levels import apply_xp_multipliers, level_from_total_xp
+from core.routine_functions import handle_level_change
 from core.xp_policy import XpPolicy
 from core.xp_reconciliation import reconcile_guild_levels_serialized
 
@@ -338,6 +340,7 @@ class XpCog(commands.Cog):
                                     db_user_id = await async_includeUser(member, guild.id)
                                 except Exception:
                                     db_user_id = None
+                            level_change: tuple[int, int] | None = None
                             if db_user_id is not None:
                                 async with async_pooled_connection() as cursor:
                                     await cursor.execute(
@@ -415,10 +418,11 @@ class XpCog(commands.Cog):
                                         current_level = int(level_row.get("current_level") or 0)
                                         recalculated_level = int(level_from_total_xp(total_xp, level_config))
                                         if recalculated_level != current_level:
+                                            level_change = (current_level, recalculated_level)
                                             await cursor.execute(
-                                                """
+                                                f"""
                                                 UPDATE user_level
-                                                SET current_level = %s
+                                                SET {KEEP_REWARDS_LEVEL_SQL}, current_level = %s
                                                 WHERE user_id = %s AND server_guild_id = %s
                                                 """,
                                                 (recalculated_level, db_user_id, guild.id),
@@ -437,6 +441,9 @@ class XpCog(commands.Cog):
                                             guild.id, member.id, voice_channel.id, "voice_xp_capped_daily",
                                             xp_amount=0, eligible_seconds=elapsed
                                         )
+                            if level_change is not None:
+                                # After the commit; there is no message to fall back to in a call.
+                                await handle_level_change(member, db_user_id, *level_change, level_config)
                     elif elapsed > 0:
                         event_type = "voice_xp_blocked_afk"
                         if getattr(member.guild, "afk_channel", None) and voice_channel.id != member.guild.afk_channel.id:
