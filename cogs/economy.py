@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import random
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from core.economy_daily import claim_daily
@@ -47,6 +47,9 @@ from core.database import (
 from core.economy_settings import get_economy_settings
 from core.notifications import notify_owner_and_user
 from core.panel_links import moved_to_panel_message
+from core.guild_welcome import SITE_URL
+from core import store_roles
+from core.active_roles import list_active_temporary_roles
 
 
 BETTING_EMOJIS = ["🍒", "🍋", "🍉", "⭐", "💎", "🍀", "🎲", "🍇", "🍓", "🍍"]
@@ -406,11 +409,20 @@ class InventoryNavigationButton(ui.Button):
 class InventoryView(ui.View):
     """Exibe o inventário do usuário com suporte a paginação e uso de serviços."""
 
-    def __init__(self, interaction: Interaction, inventory: list[dict[str, Any]]):
+    def __init__(
+        self,
+        interaction: Interaction,
+        inventory: list[dict[str, Any]],
+        active_roles: Optional[list[dict[str, Any]]] = None,
+        owned_roles: Optional[list[dict[str, Any]]] = None,
+    ):
         super().__init__(timeout=300)
         self.owner = interaction.user
         self.guild = interaction.guild
         self.inventory = inventory
+        self.active_roles = active_roles or []
+        self.owned_roles = owned_roles or []
+        self.opened_at = datetime.now(timezone.utc)
         self.per_page = 5
         self.page = 0
         self.message: Message | None = None
@@ -438,9 +450,12 @@ class InventoryView(ui.View):
         if self.status_message:
             embed.description = self.status_message
 
+        self._add_role_fields(embed)
+
         entries = self._get_page_entries()
         if not entries:
-            embed.description = "Seu inventário está vazio no momento."
+            if not embed.description:
+                embed.description = "Nenhum item no inventário." if embed.fields else "Seu inventário está vazio no momento."
             return embed
 
         for entry in entries:
@@ -514,6 +529,26 @@ class InventoryView(ui.View):
             )
 
         return embed
+
+    def _add_role_fields(self, embed: Embed) -> None:
+        """Roles in effect right now: temporary ones with their end, equippables in short."""
+
+        if self.active_roles:
+            lines = []
+            for role in self.active_roles[:10]:
+                ends = int((self.opened_at + timedelta(seconds=int(role["remaining_seconds"]))).timestamp())
+                lines.append(f"<@&{role['role_id']}> — {role['origin']} · termina <t:{ends}:R>")
+            if len(self.active_roles) > 10:
+                lines.append(f"…e mais {len(self.active_roles) - 10}.")
+            embed.add_field(name="⏳ Cargos temporários ativos", value="\n".join(lines)[:1024], inline=False)
+        if self.owned_roles:
+            equipped = sum(1 for role in self.owned_roles if role.get("equipped"))
+            total = len(self.owned_roles)
+            embed.add_field(
+                name="🎨 Cargos equipáveis",
+                value=f"{equipped} de {total} equipado{'s' if equipped != 1 else ''}. Use `/eco cargos` para trocar.",
+                inline=False,
+            )
 
     async def _refresh_message(self) -> None:
         if self.message is not None:
@@ -1047,6 +1082,86 @@ class EconomyErrorNotifier:
             command_params=command_params,
             ephemeral=ephemeral,
         )
+
+
+async def _apply_bought_roles(bot, guild_id: int, user_id: int, *, temporary: bool) -> None:
+    """Deliver right away; the periodic reconcilers retry anything that fails here."""
+
+    try:
+        if temporary:
+            from core.temporary_role_reconciler import reconcile_temporary_roles
+
+            await reconcile_temporary_roles(bot, limit=10)
+        else:
+            await store_roles.reconcile_store_roles(bot, limit=5, guild_id=guild_id, discord_user_id=user_id)
+    except Exception:
+        logging.exception("Falha ao aplicar agora o cargo comprado; o reconciliador tentará de novo.")
+
+
+class OwnedRolesView(ui.View):
+    """One button per owned role: equipped roles show "Desequipar", the others "Equipar"."""
+
+    def __init__(self, bot, member, roles: list[dict]):
+        super().__init__(timeout=300)
+        self.bot = bot
+        self.member = member
+        self.roles = roles[: store_roles.MAX_LISTED]
+        self.more = len(roles) - len(self.roles)
+        self.message = None
+        self._build()
+
+    def _build(self) -> None:
+        self.clear_items()
+        for index, role in enumerate(self.roles):
+            equipped = bool(role["equipped"])
+            button = ui.Button(
+                label=f"{'Desequipar' if equipped else 'Equipar'} {role['name']}"[:80],
+                style=ButtonStyle.secondary if equipped else ButtonStyle.primary,
+                row=index // 4,
+            )
+            button.callback = self._toggle_callback(role)
+            self.add_item(button)
+
+    def render(self) -> str:
+        lines = ["**Seus cargos da loja**"]
+        for role in self.roles:
+            state = "✅ equipado" if role["equipped"] else "▫️ guardado"
+            pending = " · aplicando…" if role.get("sync_status") in ("PENDING", "PROCESSING") else ""
+            lines.append(f"<@&{role['role_id']}> — {state}{pending}")
+        if self.more > 0:
+            lines.append(f"…e mais {self.more}. Veja todos em {SITE_URL}/meus-cargos")
+        else:
+            lines.append(f"\nTambém dá para gerenciar em {SITE_URL}/meus-cargos")
+        return "\n".join(lines)
+
+    async def interaction_check(self, interaction: Interaction) -> bool:  # type: ignore[override]
+        if interaction.user.id != self.member.id:
+            await interaction.response.send_message("Estes cargos são de outra pessoa.", ephemeral=True)
+            return False
+        return True
+
+    def _toggle_callback(self, role: dict):
+        async def callback(interaction: Interaction) -> None:
+            # Deferred update: the result edits this same message.
+            await interaction.response.defer()
+            wanted = not bool(role["equipped"])
+            ok = await asyncio.to_thread(
+                store_roles.set_equipped, interaction.guild.id, interaction.user, int(role["id"]), wanted
+            )
+            if not ok:
+                await interaction.followup.send("Não encontrei esse cargo entre os seus.", ephemeral=True)
+                return
+            role["equipped"] = wanted
+            role["sync_status"] = "PENDING"
+            await store_roles.reconcile_store_roles(
+                self.bot, limit=5, guild_id=interaction.guild.id, discord_user_id=interaction.user.id
+            )
+            fresh = await asyncio.to_thread(store_roles.list_member_roles, interaction.guild.id, interaction.user)
+            self.roles = fresh[: store_roles.MAX_LISTED] or self.roles
+            self._build()
+            await interaction.edit_original_response(content=self.render(), view=self)
+
+        return callback
 
 
 class EconomyCog(EconomyErrorNotifier, commands.GroupCog, name="eco"):
@@ -1688,7 +1803,14 @@ class EconomyCog(EconomyErrorNotifier, commands.GroupCog, name="eco"):
 
         for item in items:
             price = int(item["item_price"])
-            if item["is_service"]:
+            role_type = item.get("service_type")
+            if role_type == "TEMPORARY_ROLE":
+                quantity_text = "Cargo temporário · aplicado na compra"
+            elif role_type == "EQUIPPABLE_ROLE":
+                quantity_text = "Cargo equipável · seu para sempre, equipe quando quiser"
+                if item.get("quantity_total") is not None:
+                    quantity_text += f" · Disponível: {int(item.get('quantity_available') or 0)}"
+            elif item["is_service"]:
                 quantity_text = "Serviço comunitário"
             else:
                 total_value = item.get("quantity_total")
@@ -1712,7 +1834,16 @@ class EconomyCog(EconomyErrorNotifier, commands.GroupCog, name="eco"):
             description_value = str(item.get("item_description") or "").strip()
             if description_value:
                 details.insert(0, description_value)
-            if item["is_service"]:
+            if role_type == "TEMPORARY_ROLE":
+                duration_value = item.get("duration")
+                if duration_value:
+                    details.append(
+                        "Duração: " + format_duration_seconds(int(duration_value))
+                        + " por unidade (comprar de novo soma tempo)"
+                    )
+            elif role_type == "EQUIPPABLE_ROLE":
+                details.append("Uma por membro")
+            elif item["is_service"]:
                 duration_value = item.get("duration")
                 if duration_value:
                     details.append(
@@ -1781,6 +1912,34 @@ class EconomyCog(EconomyErrorNotifier, commands.GroupCog, name="eco"):
         item_name = item["item_name"]
         price = int(item["item_price"])
         total_spent = price * bought_quantity
+        guild_id = interaction.guild.id
+
+        if result.get("temporary_role") is not None:
+            grant = result["temporary_role"]
+            expires_at = grant.get("expires_at")
+            until = ""
+            if expires_at is not None:
+                if expires_at.tzinfo is None:
+                    expires_at = expires_at.replace(tzinfo=timezone.utc)
+                until = f" até <t:{int(expires_at.timestamp())}:f>"
+            what = "Tempo somado ao seu cargo" if grant.get("extended") else "O cargo já é seu"
+            await interaction.followup.send(
+                f"Compra concluída! Você adquiriu **{item_name}** por {_coins(guild_id, total_spent)}.\n"
+                f"{what}{until}.\nSeu novo saldo é {_coins(guild_id, new_balance)}.",
+                ephemeral=True,
+            )
+            asyncio.create_task(_apply_bought_roles(self.bot, guild_id, interaction.user.id, temporary=True))
+            return
+
+        if result.get("owned_role") is not None:
+            await interaction.followup.send(
+                f"Compra concluída! Você adquiriu **{item_name}** por {_coins(guild_id, total_spent)}.\n"
+                "O cargo já está equipado no seu perfil. Use `/eco cargos` para desequipar quando quiser.\n"
+                f"Seu novo saldo é {_coins(guild_id, new_balance)}.",
+                ephemeral=True,
+            )
+            asyncio.create_task(_apply_bought_roles(self.bot, guild_id, interaction.user.id, temporary=False))
+            return
 
         if item["is_service"]:
             inventory_entry = result.get("inventory_entry")
@@ -1845,6 +2004,28 @@ class EconomyCog(EconomyErrorNotifier, commands.GroupCog, name="eco"):
         )
 
     @app_commands.command(
+        name="cargos",
+        description="Equipa ou desequipa os cargos que você comprou na loja.",
+    )
+    async def cargos(self, interaction: Interaction):
+        if interaction.guild is None:
+            await interaction.response.send_message(
+                "Este comando só pode ser usado dentro de um servidor.", ephemeral=True
+            )
+            return
+        await interaction.response.defer(ephemeral=True)
+        roles = await asyncio.to_thread(store_roles.list_member_roles, interaction.guild.id, interaction.user)
+        if not roles:
+            await interaction.followup.send(
+                "Você ainda não tem cargos equipáveis. Eles aparecem na `/eco loja` como **Cargo equipável**.",
+                ephemeral=True,
+            )
+            return
+        view = OwnedRolesView(self.bot, interaction.user, roles)
+        message = await interaction.followup.send(view.render(), view=view, ephemeral=True)
+        view.message = message
+
+    @app_commands.command(
         name="inventario",
         description="Mostra os itens presentes no seu inventário.",
     )
@@ -1872,14 +2053,25 @@ class EconomyCog(EconomyErrorNotifier, commands.GroupCog, name="eco"):
             )
             return
 
-        if not inventory:
+        active_roles = await asyncio.to_thread(
+            list_active_temporary_roles, interaction.guild.id, interaction.user.id
+        )
+        try:
+            owned_roles = await asyncio.to_thread(
+                store_roles.list_member_roles, interaction.guild.id, interaction.user
+            )
+        except Exception:
+            logging.exception("Falha ao listar cargos equipáveis no inventário")
+            owned_roles = []
+
+        if not inventory and not active_roles and not owned_roles:
             await interaction.followup.send(
                 "Seu inventário está vazio no momento.",
                 ephemeral=True,
             )
             return
 
-        view = InventoryView(interaction, inventory)
+        view = InventoryView(interaction, inventory, active_roles, owned_roles)
         message = await interaction.followup.send(
             embed=view.build_embed(),
             view=view,

@@ -3271,6 +3271,70 @@ def prune_message_reward_days(before: date) -> int:
         return int(cursor.rowcount or 0)
 
 
+def _grant_store_temporary_role_in(
+    cursor,
+    *,
+    community_id: int,
+    guild_id: int,
+    discord_user_id: int,
+    buyer_user_id: int,
+    role_id: int,
+    duration_seconds: int,
+    item_name: str,
+) -> dict:
+    """Create or extend the buyer's temporary role grant inside the caller's transaction.
+
+    One active grant per member and role: buying again, or winning the same role
+    in a raffle, adds time to the same grant (counted from now when it expired).
+    """
+
+    if duration_seconds <= 0:
+        raise ValueError("Duração inválida para o cargo da loja.")
+    reason = f"Compra na loja do Coddy: {item_name}".strip()[:200]
+    cursor.execute(
+        """
+        SELECT id FROM user_temp_roles
+        WHERE community_id = %s AND guild_id = %s AND active_discord_user_id = %s AND role_id = %s
+        FOR UPDATE
+        """,
+        (community_id, guild_id, discord_user_id, role_id),
+    )
+    existing = cursor.fetchone()
+    if existing:
+        cursor.execute(
+            """
+            UPDATE user_temp_roles
+            SET expiring_date = GREATEST(expiring_date, UTC_TIMESTAMP(6)) + INTERVAL %s SECOND,
+                updated_by_user_id = %s, reason = %s, sync_status = 'PENDING', version = version + 1
+            WHERE id = %s
+            """,
+            (int(duration_seconds), buyer_user_id, reason, existing["id"]),
+        )
+        grant_id = int(existing["id"])
+        extended = True
+    else:
+        cursor.execute(
+            """
+            INSERT INTO user_temp_roles
+              (disc_community_id, disc_user_id, role_id, expiring_date, reason, community_id, guild_id,
+               discord_user_id, grant_source, request_id, status, sync_status, created_by_user_id,
+               updated_by_user_id)
+            SELECT cd.id, NULL, %s, UTC_TIMESTAMP(6) + INTERVAL %s SECOND, %s, %s, %s, %s, 'MANUAL',
+                   UUID(), 'ACTIVE', 'PENDING', %s, %s
+            FROM community_discord cd WHERE cd.community_id = %s AND cd.guild_id = %s
+            """,
+            (role_id, int(duration_seconds), reason, community_id, guild_id, discord_user_id,
+             buyer_user_id, buyer_user_id, community_id, guild_id),
+        )
+        if not cursor.rowcount:
+            raise ValueError("Servidor não vinculado à comunidade.")
+        grant_id = int(cursor.lastrowid)
+        extended = False
+    cursor.execute("SELECT expiring_date FROM user_temp_roles WHERE id = %s", (grant_id,))
+    row = cursor.fetchone() or {}
+    return {"id": grant_id, "extended": extended, "expires_at": row.get("expiring_date")}
+
+
 def grant_store_temporary_role(
     *,
     guild_id: int,
@@ -3289,51 +3353,18 @@ def grant_store_temporary_role(
     if duration_seconds <= 0:
         raise ValueError("Duração inválida para o cargo da loja.")
     buyer_user_id = includeUser(buyer, guild_id)
-    reason = f"Compra na loja do Coddy: {item_name}".strip()[:200]
     with pooled_connection() as cursor:
         community_id = _get_community_id(cursor, guild_id)
-        cursor.execute(
-            """
-            SELECT id FROM user_temp_roles
-            WHERE community_id = %s AND guild_id = %s AND active_discord_user_id = %s AND role_id = %s
-            FOR UPDATE
-            """,
-            (community_id, guild_id, buyer.id, role_id),
+        return _grant_store_temporary_role_in(
+            cursor,
+            community_id=community_id,
+            guild_id=guild_id,
+            discord_user_id=buyer.id,
+            buyer_user_id=buyer_user_id,
+            role_id=role_id,
+            duration_seconds=duration_seconds,
+            item_name=item_name,
         )
-        existing = cursor.fetchone()
-        if existing:
-            cursor.execute(
-                """
-                UPDATE user_temp_roles
-                SET expiring_date = GREATEST(expiring_date, UTC_TIMESTAMP(6)) + INTERVAL %s SECOND,
-                    updated_by_user_id = %s, reason = %s, sync_status = 'PENDING', version = version + 1
-                WHERE id = %s
-                """,
-                (int(duration_seconds), buyer_user_id, reason, existing["id"]),
-            )
-            grant_id = int(existing["id"])
-            extended = True
-        else:
-            cursor.execute(
-                """
-                INSERT INTO user_temp_roles
-                  (disc_community_id, disc_user_id, role_id, expiring_date, reason, community_id, guild_id,
-                   discord_user_id, grant_source, request_id, status, sync_status, created_by_user_id,
-                   updated_by_user_id)
-                SELECT cd.id, NULL, %s, UTC_TIMESTAMP(6) + INTERVAL %s SECOND, %s, %s, %s, %s, 'MANUAL',
-                       UUID(), 'ACTIVE', 'PENDING', %s, %s
-                FROM community_discord cd WHERE cd.community_id = %s AND cd.guild_id = %s
-                """,
-                (role_id, int(duration_seconds), reason, community_id, guild_id, buyer.id,
-                 buyer_user_id, buyer_user_id, community_id, guild_id),
-            )
-            if not cursor.rowcount:
-                raise ValueError("Servidor não vinculado à comunidade.")
-            grant_id = int(cursor.lastrowid)
-            extended = False
-        cursor.execute("SELECT expiring_date FROM user_temp_roles WHERE id = %s", (grant_id,))
-        row = cursor.fetchone() or {}
-    return {"id": grant_id, "extended": extended, "expires_at": row.get("expiring_date")}
 
 
 def fetch_community_store_items(guild_id: int) -> list[dict]:
@@ -3926,6 +3957,12 @@ def purchase_community_store_item(
         if not bool(item.get("active", 1)):
             raise ValueError("Este item não está à venda no momento.")
 
+        if item.get("service_type") in ROLE_ITEM_TYPES:
+            return _purchase_role_item(
+                cursor, item, community_id=community_id, guild_id=guild_id, buyer=buyer,
+                buyer_user_id=buyer_user_id, quantity=quantity,
+            )
+
         is_service = bool(item["is_service"])
         allow_multiple = bool(item["allow_multiple"])
         owner_user_id = item["owner_user_id"]
@@ -4122,6 +4159,106 @@ def purchase_community_store_item(
         "service_duration": service_duration,
         "inventory_entry": inventory_entry,
     }
+
+
+ROLE_ITEM_TYPES = ("TEMPORARY_ROLE", "EQUIPPABLE_ROLE")
+MAX_TEMPORARY_ROLE_UNITS = 100
+
+
+def _purchase_role_item(
+    cursor,
+    item: dict,
+    *,
+    community_id: int,
+    guild_id: int,
+    buyer: Union[discord.Member, discord.User],
+    buyer_user_id: int,
+    quantity: int,
+) -> dict:
+    """Roles are delivered at purchase time, in the same transaction as the payment.
+
+    * TEMPORARY_ROLE: never stored; each unit adds ``duration`` to the member's grant.
+    * EQUIPPABLE_ROLE: owned once, recorded equipped; Coddy's reconciler adds it.
+    """
+
+    kind = item["service_type"]
+    try:
+        service_guild_id = int(item.get("service_guild_id") or 0)
+        role_id = int(item.get("service_role_id") or 0)
+    except (TypeError, ValueError):
+        service_guild_id = role_id = 0
+    if service_guild_id != int(guild_id) or role_id <= 0:
+        raise ValueError("Este cargo só pode ser comprado no servidor em que ele existe.")
+    item_name = str(item.get("item_name") or "item").strip()
+
+    if kind == "TEMPORARY_ROLE":
+        if quantity > MAX_TEMPORARY_ROLE_UNITS:
+            raise ValueError(f"Compre no máximo {MAX_TEMPORARY_ROLE_UNITS} unidades por vez.")
+        duration = int(item.get("duration") or 0)
+        if duration <= 0:
+            raise ValueError("Este cargo está sem duração configurada. Avise a equipe.")
+    else:
+        if quantity != 1:
+            raise ValueError("Cargos equipáveis são comprados uma vez só.")
+        cursor.execute(
+            """
+            SELECT id FROM economy_owned_roles
+            WHERE community_id = %s AND guild_id = %s AND owner_user_id = %s AND role_id = %s FOR UPDATE
+            """,
+            (community_id, guild_id, buyer_user_id, role_id),
+        )
+        if cursor.fetchone():
+            raise ValueError("Você já tem este cargo. Use /eco cargos para equipar ou desequipar.")
+
+    available = item.get("quantity_available") if kind == "EQUIPPABLE_ROLE" else None
+    if kind == "EQUIPPABLE_ROLE" and item.get("quantity_total") is not None:
+        if int(available or 0) < 1:
+            raise ValueError("Este cargo esgotou.")
+
+    total_price = int(item["item_price"]) * quantity
+    cursor.execute(
+        "SELECT id, bank_balance FROM user_economy WHERE user_id = %s AND server_guild_id = %s FOR UPDATE",
+        (buyer_user_id, guild_id),
+    )
+    entry = cursor.fetchone() or _ensure_economy_entry(cursor, buyer_user_id, guild_id, lock=True)
+    balance = int(entry["bank_balance"] or 0)
+    if balance < total_price:
+        raise ValueError("Saldo insuficiente para completar a compra.")
+    new_balance = balance - total_price
+    cursor.execute("UPDATE user_economy SET bank_balance = %s WHERE id = %s", (new_balance, entry["id"]))
+    if item.get("owner_user_id"):
+        _adjust_user_balance_by_user_id(cursor, guild_id, item["owner_user_id"], total_price)
+
+    result = {"item": item, "quantity": quantity, "buyer_balance": new_balance,
+              "service_duration": None, "inventory_entry": None}
+    if kind == "TEMPORARY_ROLE":
+        result["temporary_role"] = _grant_store_temporary_role_in(
+            cursor,
+            community_id=community_id,
+            guild_id=guild_id,
+            discord_user_id=buyer.id,
+            buyer_user_id=buyer_user_id,
+            role_id=role_id,
+            duration_seconds=int(item["duration"]) * quantity,
+            item_name=item_name,
+        )
+        return result
+
+    if item.get("quantity_total") is not None:
+        cursor.execute(
+            "UPDATE community_store SET quantity_available = quantity_available - 1 WHERE id = %s",
+            (item["id"],),
+        )
+    cursor.execute(
+        """
+        INSERT INTO economy_owned_roles
+          (community_id, guild_id, owner_user_id, discord_user_id, role_id, store_item_id, equipped, sync_status)
+        VALUES (%s, %s, %s, %s, %s, %s, 1, 'PENDING')
+        """,
+        (community_id, guild_id, buyer_user_id, buyer.id, role_id, item["id"]),
+    )
+    result["owned_role"] = {"id": int(cursor.lastrowid), "role_id": role_id, "equipped": True}
+    return result
 
 
 def ensure_service_inventory_available(
