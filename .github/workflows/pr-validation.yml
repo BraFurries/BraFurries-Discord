@@ -90,7 +90,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: BraFurries/BraFurries-Database
-          ref: 175b1c8e8c1de0bedc12495592113a59ae918aea # V20261223_005 (level roles and rewards)
+          ref: ddd01e35e2a0b7a1925dd48dd96d780dc8c34884 # V20261223_005 (level roles and rewards)
           path: .ci/levels-db
           persist-credentials: false
 

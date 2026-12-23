@@ -56,6 +56,7 @@ def _load_members(guild_id: int, role_ids: list[int]) -> tuple[dict[int, int], s
     """Levels by Discord account, roles held for another reason, and the Portaria visitor role."""
     from core.database import getGuildMemberNotVerifiedRoleId
 
+    marks = ", ".join(["%s"] * len(role_ids))
     with _connection() as cursor:
         cursor.execute(
             """
@@ -69,9 +70,11 @@ def _load_members(guild_id: int, role_ids: list[int]) -> tuple[dict[int, int], s
             f"""
             SELECT discord_user_id, role_id FROM user_temp_roles
             WHERE guild_id = %s AND status = 'ACTIVE' AND discord_user_id IS NOT NULL
-              AND role_id IN ({", ".join(["%s"] * len(role_ids))}) AND {expiry_utc_sql()} > UTC_TIMESTAMP(6)
+              AND role_id IN ({marks}) AND {expiry_utc_sql()} > UTC_TIMESTAMP(6)
+            UNION SELECT discord_user_id, role_id FROM economy_owned_roles
+            WHERE guild_id = %s AND equipped = 1 AND role_id IN ({marks})
             """,
-            (guild_id, *role_ids),
+            (guild_id, *role_ids, guild_id, *role_ids),
         )
         kept = {(int(row["discord_user_id"]), int(row["role_id"])) for row in cursor.fetchall() or []}
     return levels, kept, getGuildMemberNotVerifiedRoleId(guild_id)
