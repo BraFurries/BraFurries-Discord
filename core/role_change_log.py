@@ -117,7 +117,6 @@ def build_role_change_log(entry: PendingRoleChange) -> LogLayout:
     kinds = {added for _, added in moves}
     color = discord.Color.blurple() if len(kinds) > 1 else discord.Color.green() if True in kinds else discord.Color.red()
     log = LogLayout("Alteração de cargos", color, entry.member_id, entry.name, entry.avatar_url)
-    log.add_member()
     log.blocks.append(_role_diff(moves))
     log.add_authors(entry.authors)
     return log
