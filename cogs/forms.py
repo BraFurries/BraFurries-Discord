@@ -25,6 +25,7 @@ from core.database import (
 )
 from core.discord_events import getStaffRoles
 from core.form_views import FORM_FLOW_CUSTOM_ID_PREFIX, FormFlowButtonView
+from core.portaria_welcome import send_approval_welcome
 from core.portaria_cooldown import blocked_message as portaria_cooldown_message, fetch_cooldown as fetch_portaria_cooldown
 from core.portaria_views import (
     PORTARIA_APPROVE_PREFIX,
@@ -727,6 +728,8 @@ class FormsCog(commands.Cog):
                 )
                 return True
 
+        if not is_provisional_approval and isinstance(interaction.user, discord.Member):
+            asyncio.create_task(send_approval_welcome(interaction.guild, interaction.user))
         await interaction.followup.send(
             content=(
                 "✅ Convite com bypass detectado: você foi registrado com "
