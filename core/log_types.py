@@ -1,7 +1,7 @@
 """Canonical log configuration vocabulary shared by Discord interfaces."""
 LOG_TYPE_LABELS = {
     "ban": "Banimentos", "call": "Logs de call", "message_delete": "Mensagens apagadas",
-    "message_edit": "Mensagens editadas", "mute": "Castigos / mutes", "profile": "Alterações de perfil", "warn": "Warns",
+    "message_edit": "Mensagens editadas", "mute": "Castigos / mutes", "profile": "Alterações de perfil", "role": "Alterações de cargos", "warn": "Warns",
 }
 DEFAULT_LOG_TYPES = tuple(LOG_TYPE_LABELS)
 LEGACY_CALL_LOG_TYPES = ("voice", "voice_call")
