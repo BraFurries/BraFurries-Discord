@@ -21,13 +21,8 @@ def role(ident):
     return SimpleNamespace(id=ident, name=f"Cargo {ident}")
 
 
-class Member(SimpleNamespace):
-    def __str__(self):
-        return self.name
-
-
 def member(roles, ident=5, guild=1):
-    return Member(id=ident, name="patinha", roles=[role(i) for i in roles], guild=SimpleNamespace(id=guild),
+    return SimpleNamespace(id=ident, name="patinha", display_name="Patinha", roles=[role(i) for i in roles], guild=SimpleNamespace(id=guild),
                   display_avatar=SimpleNamespace(url="https://cdn.example/a.png"))
 
 
@@ -37,11 +32,8 @@ def buffer():
 
 
 def guild(*missing):
-    return SimpleNamespace(id=1, get_role=lambda ident: None if ident in missing else role(ident))
-
-
-def fields(embed):
-    return {item.name: item.value for item in embed.fields}
+    return SimpleNamespace(id=1, get_role=lambda ident: None if ident in missing else role(ident),
+                           get_member=lambda ident: SimpleNamespace(display_name="Fernando") if ident == 77 else None)
 
 
 def test_type_is_offered_by_the_configuration_screens():
@@ -51,20 +43,19 @@ def test_type_is_offered_by_the_configuration_screens():
 def test_quick_changes_leave_together_after_the_quiet_period():
     pending, clock = buffer()
     pending.record(member([1]), member([1, 2]))
-    clock.now = 20
+    clock.now = 10
     pending.record(member([1, 2]), member([2, 3]))
-    clock.now = 49
+    clock.now = 24
     assert pending.take(1) == []
-    clock.now = 50
+    clock.now = 25
     [entry] = pending.take(1)
-    added, removed, reverted = entry.split()
-    assert [i for i, _ in added] == [2, 3] and [i for i, _ in removed] == [1] and reverted == []
+    assert [(ident, added) for ident, _, added in entry.moves()] == [(2, True), (3, True), (1, False)]
     assert pending.next_due(1) is None
 
 
 def test_constant_changes_are_not_held_forever():
     pending, clock = buffer()
-    for second in range(0, 181, 20):
+    for second in range(0, 181, 10):
         clock.now = second
         pending.record(member([]), member([second + 1]))
     assert len(pending.take(1)) == 1
@@ -75,7 +66,7 @@ def test_role_given_and_taken_back_is_still_reported():
     pending.record(member([]), member([9]))
     pending.record(member([9]), member([]))
     [entry] = pending.take(1, everything=True)
-    assert fields(build_role_change_embed(guild(), entry)) == {"Mudaram e voltaram ao que eram (1)": "<@&9>"}
+    assert build_role_change_embed(guild(), entry).description == "➕ <@&9>\n➖ <@&9>"
 
 
 def test_other_member_updates_and_author_only_entries_send_nothing():
@@ -99,8 +90,10 @@ def test_embed_names_authors_and_deleted_roles():
     pending.record(member([]), member([1, 2]))
     pending.record_author(1, 5, 77, "Compra na loja")
     [entry] = pending.take(1, everything=True)
-    result = fields(build_role_change_embed(guild(2), entry))
-    assert result == {"Adicionados (2)": "<@&1>\nCargo 2", "Feito por": "<@77>: Compra na loja"}
+    embed = build_role_change_embed(guild(2), entry)
+    assert embed.description == "➕ <@&1>\n➕ Cargo 2" and embed.fields == []
+    assert embed.author.name == "Patinha (patinha)" and embed.author.url.endswith("/5")
+    assert embed.footer.text == "Por Fernando (Compra na loja) • ID: 5"
 
 
 def test_limits_of_discord_are_respected():
@@ -109,8 +102,7 @@ def test_limits_of_discord_are_respected():
     for ident in range(25):
         pending.record(member([], ident=ident + 1), member(many, ident=ident + 1))
     embeds = [build_role_change_embed(guild(), entry) for entry in pending.take(1, everything=True)]
-    assert all(len(item.value) <= 1024 for embed in embeds for item in embed.fields)
-    assert "e mais" in embeds[0].fields[0].value
+    assert all(len(embed.description) <= 2000 and "e mais" in embed.description for embed in embeds)
     messages = pack_embeds(embeds)
     assert sum(map(len, messages)) == 25
     assert all(len(group) <= 10 and sum(map(len, group)) <= 6000 for group in messages)
@@ -146,7 +138,7 @@ def test_pending_changes_are_sent_on_shutdown_without_pinging():
     send = unload_with_one_change({"enabled": 1, "log_channel": 30})
     send.assert_awaited_once()
     [embed] = send.await_args.kwargs["embeds"]
-    assert fields(embed) == {"Adicionados (1)": "<@&4>", "Feito por": "<@77>"}
+    assert embed.description == "➕ <@&4>" and embed.footer.text == "Por Fernando • ID: 5"
     assert send.await_args.kwargs["allowed_mentions"].roles is False
 
 
@@ -170,7 +162,7 @@ def test_worker_sends_by_itself_and_finishes():
                 patch.object(module.asyncio, "sleep", advance):
             await cog.on_member_update(member([]), member([4]))
             await asyncio.wait_for(cog._workers[1], 2)
-        assert cog._workers == {} and clock.now == 30
+        assert cog._workers == {} and clock.now == 15
 
     asyncio.run(run())
     channel.send.assert_awaited_once()
