@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 import json
 import logging
 import time
+from core.log_layout import LogLayout, write_log
 from core.time_functions import now
 from core.database import (
     updateVoiceRecord,
@@ -204,18 +205,15 @@ class RecordsCog(commands.Cog):
                     channel_id if channel_id is not None else "desconhecido",
                 )
 
-    def _format_call_log_embed(self, guild: discord.Guild, channel_id: int) -> discord.Embed:
+    def _format_call_log(self, guild: discord.Guild, channel_id: int) -> LogLayout:
         voice_channel = guild.get_channel(channel_id)
         channel_name = voice_channel.name if self._is_voice_like_channel(voice_channel) else f"Canal {channel_id}"
-        embed = discord.Embed(
-            title=f"Call ({channel_name})",
-            color=discord.Color.blurple(),
-        )
+        log = LogLayout(f"Call ({channel_name})", discord.Color.blurple())
 
         channel_logs = self.call_logs.get(channel_id, {})
         if not channel_logs:
-            embed.description = "(sem sessões registradas)"
-            return embed
+            log.blocks.append("(sem sessões registradas)")
+            return log
 
         lines: list[str] = []
 
@@ -231,8 +229,8 @@ class RecordsCog(commands.Cog):
             periods = " / ".join(formatted_intervals)
             lines.append(f"**{display_name}** ({mention})\nPeríodos: {periods}")
 
-        embed.description = "\n\n".join(lines)
-        return embed
+        log.blocks.append("\n\n".join(lines))
+        return log
 
     def _is_voice_like_channel(self, channel: discord.abc.GuildChannel | None) -> bool:
         return isinstance(channel, (discord.VoiceChannel, discord.StageChannel))
@@ -252,7 +250,7 @@ class RecordsCog(commands.Cog):
         except (TypeError, ValueError):
             return None
 
-    async def _ensure_call_log_message(self, guild: discord.Guild, channel_id: int) -> discord.Message | None:
+    async def _call_log_destination(self, guild: discord.Guild) -> discord.TextChannel | discord.Thread | None:
         log_channel_id = self._get_call_log_channel_id(guild.id)
         if log_channel_id is None:
             return None
@@ -264,37 +262,27 @@ class RecordsCog(commands.Cog):
             except (discord.NotFound, discord.Forbidden, discord.HTTPException, aiohttp.ClientError, OSError, RuntimeError):
                 # RuntimeError can happen if the HTTP session is closing/restarting
                 return None
-
-        if not isinstance(text_channel, (discord.TextChannel, discord.Thread)):
-            return None
-
-        current_message_id = self.call_log_messages.get(channel_id)
-        if current_message_id:
-            try:
-                return await text_channel.fetch_message(current_message_id)
-            except discord.NotFound:
-                self.call_log_messages.pop(channel_id, None)
-            except (discord.Forbidden, discord.HTTPException, aiohttp.ClientError, OSError, RuntimeError):
-                return None
-
-        try:
-            message = await text_channel.send(embed=self._format_call_log_embed(guild, channel_id))
-        except (discord.Forbidden, discord.HTTPException, aiohttp.ClientError, OSError, RuntimeError):
-            return None
-
-        self.call_log_messages[channel_id] = message.id
-        return message
+        return text_channel if isinstance(text_channel, (discord.TextChannel, discord.Thread)) else None
 
     async def _refresh_call_log(self, guild: discord.Guild, channel_id: int):
-        message = await self._ensure_call_log_message(guild, channel_id)
-        if message is None:
-            self._persist_call_log_state(guild.id, channel_id)
-            return
-        try:
-            await message.edit(content=None, embed=self._format_call_log_embed(guild, channel_id))
-            self.call_log_messages[channel_id] = message.id
-        except (discord.Forbidden, discord.NotFound, discord.HTTPException, aiohttp.ClientError, OSError, RuntimeError):
-            self.call_log_messages.pop(channel_id, None)
+        destination = await self._call_log_destination(guild)
+        if destination is not None:
+            logs = [self._format_call_log(guild, channel_id)]
+            message_id = self.call_log_messages.get(channel_id)
+            try:
+                try:
+                    self.call_log_messages[channel_id] = await write_log(destination, logs, message_id)
+                except discord.NotFound:
+                    # Deleted, or left in the previous destination: start a new message.
+                    self.call_log_messages.pop(channel_id, None)
+                    if message_id is not None:
+                        self.call_log_messages[channel_id] = await write_log(destination, logs)
+            except discord.HTTPException as exc:
+                # Refused for good; other failures keep the message for the next update.
+                if exc.status == 400:
+                    self.call_log_messages.pop(channel_id, None)
+            except (aiohttp.ClientError, OSError, RuntimeError):
+                pass
         self._persist_call_log_state(guild.id, channel_id)
 
     async def _finalize_call_log(self, guild: discord.Guild, channel_id: int):

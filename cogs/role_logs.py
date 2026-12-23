@@ -8,8 +8,9 @@ import discord
 from discord.ext import commands
 
 from core.database import getLogConfig
+from core.log_layout import pack_logs, write_log
 from core.log_targets import resolve_log_target
-from core.role_change_log import LOG_TYPE, RoleChangeBuffer, build_role_change_embed, pack_embeds
+from core.role_change_log import LOG_TYPE, RoleChangeBuffer, build_role_change_log
 
 logger = logging.getLogger(__name__)
 # Lets the members of a bulk change share messages instead of going one by one.
@@ -74,8 +75,8 @@ class RoleLogsCog(commands.Cog):
             channel = await resolve_log_target(guild, config["log_channel"])
             if channel is None:
                 return
-            for embeds in pack_embeds(build_role_change_embed(entry) for entry in entries):
-                await channel.send(embeds=embeds, allowed_mentions=discord.AllowedMentions.none())
+            for logs in pack_logs([build_role_change_log(entry) for entry in entries]):
+                await write_log(channel, logs)
         except discord.HTTPException as exc:
             logger.warning("Role change log not sent: guild=%s status=%s", guild_id, exc.status)
         except Exception:

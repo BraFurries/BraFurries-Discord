@@ -3,21 +3,18 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable
+from typing import Any, Callable
 
 import discord
 
-from core.user_log_embed import add_authors, new_user_log, user_label
+from core.log_layout import LogLayout, user_label
 
 LOG_TYPE = "role"
 # Send once the member stops changing for this long...
 QUIET_SECONDS = 15.0
 # ...but never hold a busy member for longer than this.
 MAX_WAIT_SECONDS = 180.0
-MAX_EMBEDS = 10
-# Discord counts every embed of a message towards a 6000 character limit.
-MAX_MESSAGE_CHARS = 5500
-LIST_LIMIT = 2000
+LIST_LIMIT = 1500
 
 
 @dataclass
@@ -115,24 +112,12 @@ def _role_diff(moves: list[tuple[str, bool]]) -> str:
     return "```diff\n" + "\n".join(lines) + "\n```"
 
 
-def build_role_change_embed(entry: PendingRoleChange) -> discord.Embed:
+def build_role_change_log(entry: PendingRoleChange) -> LogLayout:
     moves = entry.moves()
     kinds = {added for _, added in moves}
     color = discord.Color.blurple() if len(kinds) > 1 else discord.Color.green() if True in kinds else discord.Color.red()
-    embed = new_user_log("Alteração de cargos", color, user_id=entry.member_id, label=entry.name, avatar_url=entry.avatar_url)
-    embed.description = _role_diff(moves)
-    add_authors(embed, entry.member_id, entry.authors)
-    return embed
-
-
-def pack_embeds(embeds: Iterable[discord.Embed]) -> list[list[discord.Embed]]:
-    """One message carries several members, so bulk changes do not flood the channel."""
-    messages: list[list[discord.Embed]] = []
-    size = 0
-    for embed in embeds:
-        if not messages or len(messages[-1]) == MAX_EMBEDS or size + len(embed) > MAX_MESSAGE_CHARS:
-            messages.append([])
-            size = 0
-        messages[-1].append(embed)
-        size += len(embed)
-    return messages
+    log = LogLayout("Alteração de cargos", color, entry.member_id, entry.name, entry.avatar_url)
+    log.add_member()
+    log.blocks.append(_role_diff(moves))
+    log.add_authors(entry.authors)
+    return log

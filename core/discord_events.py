@@ -3,7 +3,7 @@ import math
 import discord
 from datetime import datetime, timedelta, timezone
 from core.time_functions import now, timezone_offset
-from core.user_log_embed import add_authors, user_log
+from core.log_layout import user_log, write_log
 
 from core.database import getLogConfig, getStaffRoles as getStaffRoleIds
 
@@ -36,17 +36,16 @@ async def logProfileChange(bot: discord.Client, guild: discord.Guild, user: disc
     if channel is None:
         return
 
-    embed = user_log("Alteração de perfil", discord.Color.blurple(), user)
+    log = user_log("Alteração de perfil", discord.Color.blurple(), user)
 
     for field, (before_value, after_value) in changes.items():
-        embed.add_field(
-            name=field,
-            value=f"{before_value or 'N/A'} -> {after_value or 'N/A'}",
-            inline=False,
+        log.add_block(
+            field,
+            f"{before_value or 'N/A'} -> {after_value or 'N/A'}",
         )
 
     if isinstance(channel, (discord.TextChannel, discord.Thread)):
-        await channel.send(embed=embed)
+        await write_log(channel, [log])
 
 
 async def logWarn(
@@ -65,13 +64,14 @@ async def logWarn(
     if channel is None:
         return
 
-    embed = user_log("Warn aplicado", discord.Color.orange(), member)
-    embed.add_field(name="Total de warns", value=str(warnings_count), inline=True)
-    embed.add_field(name="Motivo", value=reason or "N/A", inline=False)
-    add_authors(embed, member.id, {moderator.id: ()})
+    log = user_log("Warn aplicado", discord.Color.orange(), member)
+    log.add_member()
+    log.add_block("Total de warns", str(warnings_count))
+    log.add_block("Motivo", reason or "N/A")
+    log.add_authors({moderator.id: ()})
 
     if isinstance(channel, (discord.TextChannel, discord.Thread)):
-        await channel.send(embed=embed)
+        await write_log(channel, [log])
 
 
 async def logBan(
@@ -93,33 +93,31 @@ async def logBan(
     if channel is None:
         return
 
-    embed = user_log("Ban aplicado", discord.Color.red(), user)
-    embed.add_field(name="Motivo", value=reason or "N/A", inline=False)
-    embed.add_field(
-        name="Válido até",
-        value=valid_until.strftime("%d/%m/%Y %H:%M:%S") if valid_until else "Permanente",
-        inline=True,
+    log = user_log("Ban aplicado", discord.Color.red(), user)
+    log.add_member()
+    log.add_block("Motivo", reason or "N/A")
+    log.add_block(
+        "Válido até",
+        valid_until.strftime("%d/%m/%Y %H:%M:%S") if valid_until else "Permanente",
     )
-    embed.add_field(
-        name="Pode recorrer",
-        value="Sim" if can_appeal else "Não",
-        inline=True,
+    log.add_block(
+        "Pode recorrer",
+        "Sim" if can_appeal else "Não",
     )
     if propagated_effects:
-        embed.add_field(
-            name="Efeitos Discord",
-            value=(
+        log.add_block(
+            "Efeitos Discord",
+            (
                 f"Aplicados: {propagated_effects.get('APPLIED', 0)} | "
                 f"Já banidos: {propagated_effects.get('ALREADY_BANNED', 0)} | "
                 "Falhas: "
                 f"{sum(propagated_effects.get(key, 0) for key in ('NOT_FOUND', 'FORBIDDEN', 'FAILED'))}"
             ),
-            inline=False,
         )
-    add_authors(embed, user.id, {moderator.id: ()})
+    log.add_authors({moderator.id: ()})
 
     if isinstance(channel, (discord.TextChannel, discord.Thread)):
-        await channel.send(embed=embed)
+        await write_log(channel, [log])
 
 
 async def logIdentityBanPropagation(
@@ -273,16 +271,17 @@ async def logMute(
     reason = (reason or "").strip() or "Não especificado"
     mute_period = _format_mute_period(mute_until, moment=moment)
 
-    embed = user_log("Castigo aplicado (mute)", discord.Color.dark_gold(), member)
-    embed.add_field(name="Motivo", value=reason, inline=False)
-    embed.add_field(name="Período", value=mute_period, inline=False)
+    log = user_log("Castigo aplicado (mute)", discord.Color.dark_gold(), member)
+    log.add_member()
+    log.add_block("Motivo", reason)
+    log.add_block("Período", mute_period)
     if moderator is not None:
-        add_authors(embed, member.id, {moderator.id: ()})
+        log.add_authors({moderator.id: ()})
     else:
-        embed.add_field(name="Feito por", value="Desconhecido", inline=False)
+        log.add_block("Feito por", "Desconhecido")
 
     if isinstance(channel, (discord.TextChannel, discord.Thread)):
-        await channel.send(embed=embed)
+        await write_log(channel, [log])
 
 
 def _format_mute_period(mute_until: datetime | None, moment: datetime | None = None) -> str:
@@ -368,7 +367,11 @@ def _format_message_body(message: discord.Message | None) -> str:
     return _format_message_content(content)
 
 
-def _format_attachments(attachments: list[discord.Attachment] | None) -> str:
+# An edit shows two texts and two lists of links in the same message.
+EDIT_ATTACHMENT_LIMIT = 700
+
+
+def _format_attachments(attachments: list[discord.Attachment] | None, limit: int = 1024) -> str:
     """Return a human-friendly list of attachment links."""
 
     if not attachments:
@@ -387,7 +390,7 @@ def _format_attachments(attachments: list[discord.Attachment] | None) -> str:
             else ""
         )
         candidate = "\n".join(candidate_links + ([omitted_text] if omitted_text else []))
-        if len(candidate) > 1024:
+        if len(candidate) > limit:
             break
         visible_links.append(link)
 
@@ -459,26 +462,23 @@ async def logMessageEdit(before: discord.Message, after: discord.Message):
     if channel is None:
         return
 
-    embed = user_log("Mensagem editada", discord.Color.gold(), before.author)
-    embed.add_field(name="Canal", value=before.channel.mention, inline=True)
-    embed.add_field(name="Mensagem", value=f"[Abrir mensagem]({after.jump_url})", inline=True)
-    embed.add_field(name="Antes", value=_format_message_content(before.content), inline=False)
+    log = user_log("Mensagem editada", discord.Color.gold(), before.author)
+    log.top += [f"Canal: {before.channel.mention}", f"[Abrir mensagem]({after.jump_url})"]
+    log.add_block("Antes", _format_message_content(before.content))
     if before.attachments:
-        embed.add_field(
-            name="Anexos (antes)",
-            value=_format_attachments(before.attachments),
-            inline=False,
+        log.add_block(
+            "Anexos (antes)",
+            _format_attachments(before.attachments, EDIT_ATTACHMENT_LIMIT),
         )
-    embed.add_field(name="Depois", value=_format_message_content(after.content), inline=False)
+    log.add_block("Depois", _format_message_content(after.content))
     if after.attachments:
-        embed.add_field(
-            name="Anexos (depois)",
-            value=_format_attachments(after.attachments),
-            inline=False,
+        log.add_block(
+            "Anexos (depois)",
+            _format_attachments(after.attachments, EDIT_ATTACHMENT_LIMIT),
         )
 
     if isinstance(channel, (discord.TextChannel, discord.Thread)):
-        await channel.send(embed=embed)
+        await write_log(channel, [log])
 
 
 async def logMessageDelete(
@@ -568,36 +568,27 @@ async def logMessageDelete(
 
     channel_display = channel.mention if hasattr(channel, "mention") else f"ID: {getattr(channel, 'id', 'N/A')}"
 
-    embed = user_log("Mensagem deletada", discord.Color.red(), author)
-    embed.add_field(name="Canal", value=channel_display, inline=True)
+    log = user_log("Mensagem deletada", discord.Color.red(), author)
+    log.top.append(f"Canal: {channel_display}")
 
     if previous_message is not None:
-        previous_link = f"[Abrir mensagem]({previous_message.jump_url})"
-        embed.add_field(name="Mensagem anterior", value=previous_link, inline=True)
-    else:
-        embed.add_field(
-            name="Mensagem anterior",
-            value=_format_message_body(previous_message),
-            inline=True,
-        )
+        log.top.append(f"[Abrir mensagem anterior]({previous_message.jump_url})")
 
-    embed.add_field(
-        name="Mensagem deletada",
-        value=_format_message_body(message),
-        inline=False,
+    log.add_block(
+        "Conteúdo",
+        _format_message_body(message),
     )
     if getattr(message, "attachments", None):
-        embed.add_field(
-            name="Anexos da mensagem",
-            value=_format_attachments(message.attachments),
-            inline=False,
+        log.add_block(
+            "Anexos da mensagem",
+            _format_attachments(message.attachments),
         )
 
     if deleter is not None:
-        add_authors(embed, author.id, {deleter.id: ()})
+        log.add_authors({deleter.id: ()})
 
     if isinstance(log_channel, (discord.TextChannel, discord.Thread)):
-        await log_channel.send(embed=embed)
+        await write_log(log_channel, [log])
 
 
 def getStaffRoles(guild: discord.Guild) -> list[discord.Role]:
