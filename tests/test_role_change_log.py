@@ -32,8 +32,7 @@ def buffer():
 
 
 def guild(*missing):
-    return SimpleNamespace(id=1, get_role=lambda ident: None if ident in missing else role(ident),
-                           get_member=lambda ident: SimpleNamespace(display_name="Fernando") if ident == 77 else None)
+    return SimpleNamespace(id=1, get_role=lambda ident: None if ident in missing else role(ident))
 
 
 def test_type_is_offered_by_the_configuration_screens():
@@ -66,7 +65,7 @@ def test_role_given_and_taken_back_is_still_reported():
     pending.record(member([]), member([9]))
     pending.record(member([9]), member([]))
     [entry] = pending.take(1, everything=True)
-    assert build_role_change_embed(guild(), entry).description == "➕ <@&9>\n➖ <@&9>"
+    assert build_role_change_embed(guild(), entry).description == "➕ <@&9>\n➖ <@&9>\n-# <@5>"
 
 
 def test_other_member_updates_and_author_only_entries_send_nothing():
@@ -91,9 +90,9 @@ def test_embed_names_authors_and_deleted_roles():
     pending.record_author(1, 5, 77, "Compra na loja")
     [entry] = pending.take(1, everything=True)
     embed = build_role_change_embed(guild(2), entry)
-    assert embed.description == "➕ <@&1>\n➕ Cargo 2" and embed.fields == []
-    assert embed.author.name == "Patinha (patinha)" and embed.author.url.endswith("/5")
-    assert embed.footer.text == "Por Fernando (Compra na loja) • ID: 5"
+    assert embed.description == "➕ <@&1>\n➕ Cargo 2\n-# <@5> · por <@77> (Compra na loja)" and embed.fields == []
+    assert embed.author.name == "Patinha (patinha)"
+    assert embed.footer.text == "ID: 5"
 
 
 def test_limits_of_discord_are_respected():
@@ -102,7 +101,7 @@ def test_limits_of_discord_are_respected():
     for ident in range(25):
         pending.record(member([], ident=ident + 1), member(many, ident=ident + 1))
     embeds = [build_role_change_embed(guild(), entry) for entry in pending.take(1, everything=True)]
-    assert all(len(embed.description) <= 2000 and "e mais" in embed.description for embed in embeds)
+    assert all(len(embed.description) <= 4096 and "e mais" in embed.description for embed in embeds)
     messages = pack_embeds(embeds)
     assert sum(map(len, messages)) == 25
     assert all(len(group) <= 10 and sum(map(len, group)) <= 6000 for group in messages)
@@ -138,7 +137,7 @@ def test_pending_changes_are_sent_on_shutdown_without_pinging():
     send = unload_with_one_change({"enabled": 1, "log_channel": 30})
     send.assert_awaited_once()
     [embed] = send.await_args.kwargs["embeds"]
-    assert embed.description == "➕ <@&4>" and embed.footer.text == "Por Fernando • ID: 5"
+    assert embed.description == "➕ <@&4>\n-# <@5> · por <@77>"
     assert send.await_args.kwargs["allowed_mentions"].roles is False
 
 

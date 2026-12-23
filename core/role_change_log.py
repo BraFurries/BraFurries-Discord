@@ -111,25 +111,24 @@ def _role_lines(guild: discord.Guild, moves: list[tuple[int, str, bool]]) -> str
     return text
 
 
-def _authors_text(guild: discord.Guild, entry: PendingRoleChange) -> str:
-    people = []
+def _people_line(entry: PendingRoleChange) -> str:
+    """Small print: who changed and who did it, without competing with the roles."""
+    authors = []
     for author_id, reasons in list(entry.authors.items())[:4]:
-        member = guild.get_member(author_id)
-        reason = "; ".join(reasons)
+        reason = " ".join("; ".join(reasons).split())
         reason = reason[:119] + "…" if len(reason) > 120 else reason
-        people.append((member.display_name if member else str(author_id)) + (f" ({reason})" if reason else ""))
-    return "Por " + ", ".join(people) if people else ""
+        authors.append(f"<@{author_id}>" + (f" ({discord.utils.escape_markdown(reason)})" if reason else ""))
+    return f"-# <@{entry.member_id}>" + (" · por " + ", ".join(authors) if authors else "")
 
 
 def build_role_change_embed(guild: discord.Guild, entry: PendingRoleChange) -> discord.Embed:
     moves = entry.moves()
     kinds = {added for _, _, added in moves}
     color = discord.Color.blurple() if len(kinds) > 1 else discord.Color.green() if True in kinds else discord.Color.red()
-    embed = discord.Embed(description=_role_lines(guild, moves), color=color, timestamp=discord.utils.utcnow())
-    # Names instead of mentions: the link still opens the profile.
-    embed.set_author(name=entry.name[:256], icon_url=entry.avatar_url,
-                     url=f"https://discord.com/users/{entry.member_id}")
-    embed.set_footer(text=" • ".join(filter(None, (_authors_text(guild, entry), f"ID: {entry.member_id}"))))
+    embed = discord.Embed(title="Alteração de cargos", color=color, timestamp=discord.utils.utcnow(),
+                          description=f"{_role_lines(guild, moves)}\n{_people_line(entry)}")
+    embed.set_author(name=entry.name[:256], icon_url=entry.avatar_url)
+    embed.set_footer(text=f"ID: {entry.member_id}")
     return embed
 
 
