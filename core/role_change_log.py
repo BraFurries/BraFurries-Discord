@@ -17,7 +17,7 @@ MAX_WAIT_SECONDS = 180.0
 MAX_EMBEDS = 10
 # Discord counts every embed of a message towards a 6000 character limit.
 MAX_MESSAGE_CHARS = 5500
-FIELD_LIMIT = 1024
+LIST_LIMIT = 2000
 
 
 @dataclass
@@ -36,13 +36,15 @@ class PendingRoleChange:
     def due_at(self) -> float:
         return min(self.last_at + QUIET_SECONDS, self.first_at + MAX_WAIT_SECONDS)
 
-    def groups(self) -> tuple[list[tuple[int, str, str]], list[tuple[int, str, str]]]:
-        """Added and removed, each role once; the note tells when it went back to how it was."""
-        added, removed = [], []
-        for role_id, (name, first, last) in self.roles.items():
-            note = "" if first == last else "retirado em seguida" if first else "devolvido em seguida"
-            (added if first else removed).append((role_id, name, note))
-        return added, removed
+    def moves(self) -> list[tuple[str, bool]]:
+        """Added, then removed; a role that went back to how it was shows both moves in order."""
+        added, removed, reverted = [], [], []
+        for name, first, last in self.roles.values():
+            if first != last:
+                reverted += [(name, first), (name, last)]
+            else:
+                (added if last else removed).append((name, last))
+        return added + removed + reverted
 
 
 class RoleChangeBuffer:
@@ -98,26 +100,27 @@ class RoleChangeBuffer:
         return [entry for entry in ready if entry.roles]
 
 
-def _role_lines(guild: discord.Guild, roles: list[tuple[int, str, str]]) -> str:
-    text = ""
-    for index, (role_id, name, note) in enumerate(roles):
-        # A role deleted while waiting would show as an unknown mention.
-        line = f"<@&{role_id}>" if guild.get_role(role_id) else discord.utils.escape_markdown(name)
-        line += f" ({note})" if note else ""
-        rest = f"\ne mais {len(roles) - index}"
-        if len(text) + len(line) + 1 + len(rest) > FIELD_LIMIT:
-            return text + rest
-        text += ("\n" if text else "") + line
-    return text
+def _role_diff(moves: list[tuple[str, bool]]) -> str:
+    """Discord paints "+" lines green and "-" lines red; mentions do not work inside the block."""
+    lines: list[str] = []
+    size = 0
+    for index, (name, added) in enumerate(moves):
+        # A backtick in the name could close the block.
+        line = f"{'+' if added else '-'} {' '.join(name.replace('`', 'ˋ').split())}"
+        if size + len(line) > LIST_LIMIT:
+            lines.append(f"e mais {len(moves) - index}")
+            break
+        lines.append(line)
+        size += len(line) + 1
+    return "```diff\n" + "\n".join(lines) + "\n```"
 
 
-def build_role_change_embed(guild: discord.Guild, entry: PendingRoleChange) -> discord.Embed:
-    added, removed = entry.groups()
-    color = discord.Color.blurple() if added and removed else discord.Color.green() if added else discord.Color.red()
+def build_role_change_embed(entry: PendingRoleChange) -> discord.Embed:
+    moves = entry.moves()
+    kinds = {added for _, added in moves}
+    color = discord.Color.blurple() if len(kinds) > 1 else discord.Color.green() if True in kinds else discord.Color.red()
     embed = new_user_log("Alteração de cargos", color, user_id=entry.member_id, label=entry.name, avatar_url=entry.avatar_url)
-    for title, roles in (("Adicionados", added), ("Removidos", removed)):
-        if roles:
-            embed.add_field(name=title, value=_role_lines(guild, roles), inline=False)
+    embed.description = _role_diff(moves)
     add_authors(embed, entry.member_id, entry.authors)
     return embed
 
