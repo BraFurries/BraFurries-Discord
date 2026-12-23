@@ -10,6 +10,7 @@ from core.auto_join_roles import is_sensitive
 from core.form_views import register_published_form_views
 from core.portaria_views import register_pending_portaria_views, sync_pending_portaria_clarification_buttons
 from core.temporary_role_reconciler import reconcile_temporary_roles
+from core.store_roles import reconcile_store_roles, requeue_member as requeue_store_roles
 from core.team_role_discord_reconciler import reconcile_team_roles, requeue_member
 from core.portaria_clarification import (register_open_clarification_ticket_views,
     reconcile_incomplete_clarification_tickets, reconcile_stale_closing_clarification_tickets)
@@ -661,6 +662,13 @@ async def on_member_join(member: discord.Member):
     except Exception:
         logger.exception('Falha ao reenfileirar cargos internos vinculados para %s', member.id)
 
+    try:
+        # Equippable store roles are lost on leaving: put the equipped ones back.
+        if requeue_store_roles(member.guild.id, member.id):
+            await reconcile_store_roles(bot, limit=25, guild_id=member.guild.id, discord_user_id=member.id)
+    except Exception:
+        logger.exception('Falha ao reaplicar cargos equipados da loja para %s', member.id)
+
     if membership_synced:
         try:
             update_user_community_status_invite_info(
@@ -1201,6 +1209,8 @@ async def beforePortariaClarificationButtonSync():
 async def temporaryRoleGrantSync():
     """Apply the API's desired manual grants, including renewal and expiry."""
     await reconcile_temporary_roles(bot, limit=20)
+    # Equippable store roles share the same per-member role lock.
+    await reconcile_store_roles(bot, limit=20)
 
 
 @temporaryRoleGrantSync.before_loop
