@@ -22,6 +22,7 @@ from core.guild_management import apply_guild_operation, build_guild_resources, 
 from core.bulk_role_assignment import BulkRolePreviewError, build_bulk_role_preview
 from core.team_role_holders import RoleHoldersError, build_role_holders
 from core.role_tool_runtime import RoleToolRuntime, RoleToolRuntimeError
+from core.role_clone import build_role_clone_plan, role_clone_preview
 from core.role_migration import build_role_migration_preview
 from core.channel_permission_copy import (
     ChannelPermissionConflict, validate_channel_permission_copy,
@@ -642,6 +643,31 @@ class BotStatusApi:
         except (ValueError, KeyError, TypeError):
             return web.json_response({'error': 'invalid_role_migration_request'}, status=422)
         return web.json_response(preview)
+
+    async def _handle_role_clone_preview(self, request: web.Request) -> web.Response:
+        # Read-only: lists what the clone would change, with the same internal auth.
+        if not self.token:
+            return web.json_response({'error': 'operation_auth_not_configured'}, status=503)
+        guild, error = self._authorized_guild(request)
+        if error is not None:
+            return error
+        try:
+            actor_id = int(request.match_info['discord_user_id'])
+            source_id = int(request.match_info['source_role_id'])
+            raw_target = request.query.get('targetRoleId')
+            target_id = int(raw_target) if raw_target else None
+            if min(actor_id, source_id, target_id or 1) <= 0:
+                raise ValueError('invalid_identifier')
+            plan = await build_role_clone_plan(guild, actor_id, source_id, target_id)
+        except PermissionError as exc:
+            return web.json_response({'error': str(exc)}, status=403)
+        except BulkRolePreviewError as exc:
+            return web.json_response({'error': exc.code}, status=422)
+        except (ValueError, KeyError, TypeError):
+            return web.json_response({'error': 'invalid_role_clone_request'}, status=422)
+        except discord.HTTPException:
+            return web.json_response({'error': 'discord_unavailable'}, status=503)
+        return web.json_response(role_clone_preview(guild, plan))
 
     async def _handle_structure_preview(self, request: web.Request) -> web.Response:
         guild, error = self._authorized_guild(request)
@@ -1600,6 +1626,7 @@ class BotStatusApi:
         app.router.add_get('/guilds/{guild_id}/roles/{role_id}/bulk-preview/{discord_user_id}', self._handle_bulk_role_preview)
         app.router.add_get('/guilds/{guild_id}/roles/migration-preview/{source_role_id}/{target_role_id}/{discord_user_id}', self._handle_role_migration_preview)
         app.router.add_get('/guilds/{guild_id}/roles/{role_id}/holders/{discord_user_id}', self._handle_role_holders)
+        app.router.add_get('/guilds/{guild_id}/roles/clone-preview/{source_role_id}/{discord_user_id}', self._handle_role_clone_preview)
         app.router.add_get('/guilds/{guild_id}/role-tools/access/{discord_user_id}', self._handle_role_tool_access)
         app.router.add_post('/guilds/{guild_id}/role-tools/{operation_id}/dispatch/{discord_user_id}', self._handle_role_tool_dispatch)
         app.router.add_post('/guilds/{guild_id}/structure-preview/{discord_user_id}', self._handle_structure_preview)
