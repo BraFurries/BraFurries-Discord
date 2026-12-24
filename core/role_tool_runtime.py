@@ -17,6 +17,7 @@ import discord
 from core.bulk_role_assignment import (
     BulkRolePreviewError, _require_bulk_role_access, build_bulk_role_preview,
 )
+from core.role_clone import apply_role_clone, build_role_clone_plan, require_role_clone_access
 from core.role_migration import build_role_migration_preview, require_role_migration_access
 from contextlib import asynccontextmanager
 
@@ -59,7 +60,7 @@ class RoleToolRuntime:
         async with role_tool_connection() as cur:
             await cur.execute(
                 """SELECT o.id, o.guild_id, o.community_id, o.actor_user_id, o.actor_discord_user_id,
-                          o.operation_type, o.role_id, o.source_role_id, o.channel_id, o.source_bot,
+                          o.operation_type, o.role_id, o.source_role_id, o.new_role_name, o.channel_id, o.source_bot,
                           o.source_operation_id, o.role_key, o.preview_fingerprint,
                           o.expected_count, o.progress_current, o.status
                    FROM guild_role_tool_operations o
@@ -205,6 +206,8 @@ class RoleToolRuntime:
                     guild, job["actor_discord_user_id"],
                     int(job["source_role_id"]), int(job["role_id"])
                 )
+            elif job["operation_type"] == "ROLE_CLONE":
+                self._require_clone_access(guild, job)
             elif job["operation_type"] == "RECOVERY_SCAN":
                 channel = guild.get_channel(int(job["channel_id"]))
                 if not isinstance(channel, discord.TextChannel):
@@ -219,6 +222,8 @@ class RoleToolRuntime:
                 await self._run_bulk(guild, job)
             elif job["operation_type"] == "ROLE_MIGRATE":
                 await self._run_migration(guild, job)
+            elif job["operation_type"] == "ROLE_CLONE":
+                await self._run_clone(guild, job)
             elif job["operation_type"] == "RECOVERY_SCAN":
                 await self._run_scan(guild, job)
             else:
@@ -249,7 +254,8 @@ class RoleToolRuntime:
         # A failed/cancelled write job may already have mutated Discord roles
         # beyond the last persisted checkpoint. Never claim zero side effects.
         removed = int(r.get("removed_count") or 0)
-        maybe_changed = job["operation_type"] in {"BULK_ADD", "RECOVERY_APPLY", "ROLE_MIGRATE"}
+        maybe_changed = (job["operation_type"] in {"BULK_ADD", "RECOVERY_APPLY", "ROLE_MIGRATE"}
+                         or bool(job.get("clone_started")))
         await self._complete(job, "PARTIAL" if added or removed or maybe_changed else "FAILED",
                              current=int(r.get("progress_current") or 0),
                              total=int(r.get("progress_total") or 0),
@@ -405,6 +411,59 @@ class RoleToolRuntime:
             job, "PARTIAL" if failed else "SUCCEEDED",
             current=total, total=total, added=added, removed=removed,
             skipped=skipped, failed=failed
+        )
+
+    @staticmethod
+    def _require_clone_access(guild: discord.Guild, job: dict) -> None:
+        target_id = job["role_id"]
+        require_role_clone_access(
+            guild, int(job["actor_discord_user_id"]), int(job["source_role_id"]),
+            None if target_id is None else int(target_id),
+        )
+
+    @staticmethod
+    async def _store_created_role(job: dict, role_id: int) -> None:
+        async with role_tool_connection() as cur:
+            await cur.execute(
+                """UPDATE guild_role_tool_operations SET role_id=%s
+                   WHERE id=%s AND guild_id=%s AND community_id=%s
+                     AND status='RUNNING' AND role_id IS NULL""",
+                (role_id, job["id"], job["guild_id"], job["community_id"]),
+            )
+            if cur.rowcount != 1:
+                raise RoleToolRuntimeError("JOB_NOT_RUNNING")
+
+    async def _run_clone(self, guild: discord.Guild, job: dict) -> None:
+        target_id = None if job["role_id"] is None else int(job["role_id"])
+        plan = await build_role_clone_plan(
+            guild, int(job["actor_discord_user_id"]), int(job["source_role_id"]), target_id)
+        if plan["fingerprint"] != job["preview_fingerprint"]:
+            raise RoleToolRuntimeError("CLONE_PREVIEW_CHANGED")
+        if plan["blockers"]:
+            raise RoleToolRuntimeError(plan["blockers"][0])
+        last_update = time.monotonic()
+
+        async def progress(done: int, failed: int, total: int) -> None:
+            nonlocal last_update
+            if done + failed >= total or time.monotonic() - last_update >= 2:
+                last_update = time.monotonic()
+                await self._progress(job, current=min(done + failed, total), total=total,
+                                     added=done, skipped=0, failed=failed)
+
+        # From here on an interruption may leave part of the copy applied.
+        job["clone_started"] = True
+        result = await apply_role_clone(
+            guild, plan, new_role_name=job["new_role_name"],
+            reason=f"BraFurries painel: clonagem {job['id']}",
+            check_access=lambda: self._require_clone_access(guild, job),
+            on_created=lambda role_id: self._store_created_role(job, role_id),
+            on_progress=progress,
+        )
+        await self._complete(
+            job, "PARTIAL" if result["issues"] else "SUCCEEDED",
+            current=result["total"], total=result["total"], added=result["done"],
+            skipped=len(plan["issues"]), failed=result["failed"],
+            result={"created": result["created"], "issues": result["issues"]},
         )
 
     async def _run_scan(self, guild: discord.Guild, job: dict) -> None:
