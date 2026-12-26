@@ -124,4 +124,4 @@ jobs:
           BOT_DATABASE_USER: root
           BOT_DATABASE_PASSWORD: brf_levels_synthetic_password
           BOT_DATABASE_NAME: brf_levels_disposable
-        run: python -m pytest -q tests/test_level_rewards_mariadb.py
+        run: python -m pytest -q tests/test_level_rewards_mariadb.py tests/test_portaria_ticket_mariadb.py

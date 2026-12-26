@@ -8,6 +8,12 @@ import pytest
 from core import portaria_views, portaria_clarification_store as store
 
 
+@pytest.fixture(autouse=True)
+def no_ticket_by_default(monkeypatch):
+    monkeypatch.setattr(portaria_views, "form_ticket", lambda *_: None)
+    monkeypatch.setattr(portaria_views, "list_pending_forms", lambda *_: [])
+
+
 class Cursor:
     def __init__(self, rows=None):
         self.rows = list(rows or [])
