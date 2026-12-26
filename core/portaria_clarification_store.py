@@ -91,6 +91,86 @@ def get_ticket(ticket_id: int, guild_id: int) -> dict | None:
         return cursor.fetchone()
 
 
+def form_ticket(submission_id: int, guild_id: int) -> dict | None:
+    """Ticket to show on a form: the applicant's unfinished one, else this form's last."""
+    with pooled_connection() as cursor:
+        cursor.execute(
+            """SELECT t.id, t.submission_id, t.status, t.discord_channel_id,
+                      t.applicant_discord_user_id, t.requested_by_discord_user_id,
+                      t.closed_by_discord_user_id
+               FROM form_submissions fs
+               INNER JOIN portaria_clarification_tickets t
+                 ON t.guild_id = fs.guild_id AND t.applicant_discord_user_id = fs.user_id
+               WHERE fs.id = %s AND fs.guild_id = %s
+                 AND (t.status <> 'CLOSED' OR t.submission_id = fs.id)
+               ORDER BY (t.status <> 'CLOSED') DESC, t.id DESC LIMIT 1""",
+            (submission_id, guild_id))
+        return cursor.fetchone()
+
+
+def ticket_by_channel(guild_id: int, channel_id: int) -> dict | None:
+    with pooled_connection() as cursor:
+        cursor.execute(
+            """SELECT id, submission_id, status, discord_channel_id, applicant_discord_user_id
+               FROM portaria_clarification_tickets
+               WHERE guild_id = %s AND discord_channel_id = %s AND status <> 'CLOSED'""",
+            (guild_id, channel_id))
+        return cursor.fetchone()
+
+
+def list_pending_forms(guild_id: int, user_id: int) -> list[dict]:
+    """Pending Portaria forms of one applicant in one guild."""
+    with pooled_connection() as cursor:
+        cursor.execute(
+            """SELECT fs.id, fs.flow_id, fs.user_id, fs.guild_id, fs.channel_id, fs.message_id
+               FROM form_submissions fs
+               INNER JOIN form_flows ff ON ff.id = fs.flow_id
+               WHERE ff.type = 'portaria' AND fs.status = 'pending'
+                 AND fs.guild_id = %s AND fs.user_id = %s
+               ORDER BY fs.id""",
+            (guild_id, user_id))
+        return cursor.fetchall() or []
+
+
+def release_unopened_ticket(guild_id: int, user_id: int) -> None:
+    """A request that never got a channel must not hold the form of someone who left.
+
+    A creation still running keeps its lease; the periodic check comes back to it.
+    """
+    with pooled_connection() as cursor:
+        cursor.execute(
+            """UPDATE portaria_clarification_tickets
+               SET status = 'FAILED', last_error_code = 'APPLICANT_LEFT', version = version + 1
+               WHERE guild_id = %s AND applicant_discord_user_id = %s
+                 AND discord_channel_id IS NULL
+                 AND (status = 'REQUESTED' OR (status = 'OPENING' AND
+                      opening_attempted_at < UTC_TIMESTAMP(6) - INTERVAL 10 MINUTE))""",
+            (guild_id, user_id))
+
+
+def claim_automatic_close(ticket_id: int, guild_id: int, actor_id: int, reason: str) -> bool:
+    """Close without staff: the applicant left or the channel was deleted.
+
+    Same lease as claim_close, also covering a half-created channel. An earlier
+    staff closing keeps its own actor and reason.
+    """
+    with pooled_connection() as cursor:
+        cursor.execute(
+            """UPDATE portaria_clarification_tickets
+               SET status = 'CLOSING', closing_attempted_at = UTC_TIMESTAMP(6),
+                   closed_by_discord_user_id = COALESCE(closed_by_discord_user_id, %s),
+                   close_reason = COALESCE(close_reason, %s),
+                   version = version + 1
+               WHERE id = %s AND guild_id = %s AND discord_channel_id IS NOT NULL
+                 AND (status IN ('OPEN','FAILED')
+                      OR (status = 'OPENING' AND
+                          opening_attempted_at < UTC_TIMESTAMP(6) - INTERVAL 10 MINUTE)
+                      OR (status = 'CLOSING' AND
+                          closing_attempted_at < UTC_TIMESTAMP(6) - INTERVAL 10 MINUTE))""",
+            (actor_id, reason, ticket_id, guild_id))
+        return cursor.rowcount == 1
+
+
 def list_open_tickets() -> list[dict]:
     with pooled_connection() as cursor:
         cursor.execute(

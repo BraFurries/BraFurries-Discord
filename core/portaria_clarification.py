@@ -16,9 +16,73 @@ from core.portaria_clarification_store import (
     list_recoverable_tickets, list_stale_closing_tickets,
     claim_open, remember_channel, mark_open, mark_open_failed,
     claim_close, mark_closed, restore_open, reset_missing_open_channel,
+    claim_automatic_close, ticket_by_channel,
 )
 
 log = logging.getLogger(__name__)
+
+CHANNEL_DELETED_REASON = "O canal do atendimento foi apagado no Discord."
+
+
+async def _refresh_cards(client: discord.Client, guild: discord.Guild, applicant_id: int) -> None:
+    # Imported here because the form view opens the modals of this module.
+    from core.portaria_views import refresh_applicant_cards
+
+    await refresh_applicant_cards(client, guild, applicant_id)
+
+
+async def _ticket_channel(guild: discord.Guild, channel_id: int) -> discord.abc.GuildChannel | None:
+    """None only when Discord confirms that the channel no longer exists."""
+    channel = guild.get_channel(channel_id)
+    if channel is not None:
+        return channel
+    try:
+        return await guild.fetch_channel(channel_id)
+    except discord.NotFound:
+        return None
+
+
+async def _archive_channel(channel: discord.TextChannel, ticket_id: int, applicant_id: int, reason: str) -> None:
+    """Remove the applicant in a single edit; Staff and Coddy permissions stay intact."""
+    await channel.edit(
+        name=f"esclarecimento-encerrado-{ticket_id}",
+        overwrites={
+            target: overwrite for target, overwrite in channel.overwrites.items()
+            if getattr(target, "id", None) != applicant_id
+        },
+        reason=reason,
+    )
+
+
+async def close_ticket_automatically(
+    bot: discord.Client, guild: discord.Guild, ticket: dict, reason: str, note: str,
+) -> bool:
+    """Close on behalf of the Coddy. False means someone else holds the ticket now."""
+    ticket_id = int(ticket["id"])
+    channel = await _ticket_channel(guild, int(ticket["discord_channel_id"]))
+    if not claim_automatic_close(ticket_id, guild.id, bot.user.id, reason):
+        return False
+    if channel is not None:
+        await _archive_channel(channel, ticket_id, int(ticket["applicant_discord_user_id"]),
+                               f"Encerramento automático de esclarecimento #{ticket_id}")
+    if not mark_closed(ticket_id, guild.id, bot.user.id, reason):
+        raise RuntimeError("Não foi possível persistir o encerramento")
+    if channel is not None:
+        try:
+            await channel.send(note, allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            log.warning("Automatic ticket closing could not post note guild=%s ticket=%s",
+                        guild.id, ticket_id)
+    return True
+
+
+async def handle_deleted_channel(bot: discord.Client, guild: discord.Guild, channel_id: int) -> None:
+    """Deleting the channel ends the conversation, so the form must be free again."""
+    ticket = ticket_by_channel(guild.id, channel_id)
+    if ticket is None or await _ticket_channel(guild, channel_id) is not None:
+        return
+    if await close_ticket_automatically(bot, guild, ticket, CHANNEL_DELETED_REASON, ""):
+        await _refresh_cards(bot, guild, int(ticket["applicant_discord_user_id"]))
 
 
 def _is_staff(interaction: discord.Interaction) -> bool:
@@ -248,6 +312,7 @@ class PortariaClarificationReasonModal(
             except Exception:
                 log.exception("Could not annotate original Portaria form guild=%s ticket=%s",
                               guild.id, ticket_id)
+            await _refresh_cards(interaction.client, guild, applicant.id)
             await interaction.followup.send(
                 f"Atendimento privado criado: {channel.mention}", ephemeral=True)
         except (discord.Forbidden, discord.NotFound, discord.HTTPException, ValueError, RuntimeError):
@@ -296,9 +361,11 @@ class PortariaClarificationCloseModal(discord.ui.Modal, title="Encerrar esclarec
         min_length=10, max_length=1024, required=True,
     )
 
-    def __init__(self, ticket_id: int):
+    def __init__(self, ticket_id: int, *, from_card: bool = False):
         super().__init__()
         self.ticket_id = ticket_id
+        # Staff can also close it from the form, outside the private channel.
+        self.from_card = from_card
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         if not _is_staff(interaction) or interaction.guild is None:
@@ -307,13 +374,23 @@ class PortariaClarificationCloseModal(discord.ui.Modal, title="Encerrar esclarec
         await interaction.response.defer(ephemeral=True, thinking=True)
         guild = interaction.guild
         ticket = get_ticket(self.ticket_id, guild.id)
-        if (not ticket or not interaction.channel or
-                ticket.get("discord_channel_id") != interaction.channel.id):
+        if (not ticket or not ticket.get("discord_channel_id") or not self.from_card and (
+                not interaction.channel or
+                ticket.get("discord_channel_id") != interaction.channel.id)):
             await interaction.followup.send("Ticket inválido para este servidor.", ephemeral=True)
             return
         if ticket["status"] == "CLOSED":
             await interaction.followup.send("Atendimento já encerrado.", ephemeral=True)
             return
+        channel = interaction.channel
+        if self.from_card:
+            try:
+                channel = await _ticket_channel(guild, int(ticket["discord_channel_id"]))
+            except discord.HTTPException:
+                await interaction.followup.send(
+                    "Não foi possível acessar o canal do atendimento. Tente novamente.",
+                    ephemeral=True)
+                return
         if not claim_close(self.ticket_id, guild.id, interaction.user.id,
                            str(self.reason)):
             await interaction.followup.send(
@@ -321,32 +398,25 @@ class PortariaClarificationCloseModal(discord.ui.Modal, title="Encerrar esclarec
             return
         edit_attempted = False
         try:
-            channel = interaction.channel
-            # Remove the applicant-specific overwrite in a single Discord
-            # channel edit, even if the member already left the guild.
-            # Keep everyone denied, Staff roles and Coddy permissions intact.
-            active_overwrites = channel.overwrites
-            sanitized = {
-                target: overwrite for target, overwrite in active_overwrites.items()
-                if getattr(target, "id", None) != int(ticket["applicant_discord_user_id"])
-            }
             edit_attempted = True
-            await channel.edit(
-                name=f"esclarecimento-encerrado-{self.ticket_id}",
-                overwrites=sanitized,
-                reason=f"Encerramento de esclarecimento #{self.ticket_id}",
-            )
+            if channel is not None:
+                await _archive_channel(
+                    channel, self.ticket_id, int(ticket["applicant_discord_user_id"]),
+                    f"Encerramento de esclarecimento #{self.ticket_id}")
             if not mark_closed(self.ticket_id, guild.id, interaction.user.id, str(self.reason)):
                 raise RuntimeError("Não foi possível persistir o encerramento")
             # A failed informational message must not reverse a committed close.
             try:
-                await channel.send(
-                    f"Atendimento encerrado por {interaction.user.mention}. "
-                    "A decisão sobre a ficha continua pendente.",
-                    allowed_mentions=discord.AllowedMentions.none())
+                if channel is not None:
+                    await channel.send(
+                        f"Atendimento encerrado por {interaction.user.mention}. "
+                        "A decisão sobre a ficha continua pendente.",
+                        allowed_mentions=discord.AllowedMentions.none())
             except (discord.Forbidden, discord.HTTPException):
                 log.warning("Closed clarification ticket could not post summary guild=%s ticket=%s",
                             guild.id, self.ticket_id)
+            await _refresh_cards(
+                interaction.client, guild, int(ticket["applicant_discord_user_id"]))
             await interaction.followup.send(
                 "Atendimento encerrado. A Staff pode decidir a ficha original.",
                 ephemeral=True)

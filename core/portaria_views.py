@@ -20,8 +20,17 @@ from core.database import (
     rollback_form_decision,
 )
 from core.discord_events import getStaffRoles
-from core.portaria_clarification import PortariaClarificationReasonModal
-from core.portaria_clarification_store import ticket_settings, has_active_ticket
+from core.portaria_clarification import (
+    PortariaClarificationCloseModal,
+    PortariaClarificationReasonModal,
+    handle_deleted_channel,
+)
+from core.portaria_clarification_store import (
+    form_ticket,
+    has_active_ticket,
+    list_pending_forms,
+    ticket_settings,
+)
 from core.portaria_welcome import send_approval_welcome
 from core.time_functions import now
 from core.verifications import extract_date_from_text
@@ -29,38 +38,79 @@ from core.verifications import extract_date_from_text
 
 PORTARIA_APPROVE_PREFIX = "portaria_approve:"
 PORTARIA_REJECT_PREFIX = "portaria_reject:"
+PORTARIA_CLOSE_TICKET_PREFIX = "portaria_clarification_finish:"
 BIRTHDAY_KEYWORDS = ("nascimento", "anivers")
+CLARIFICATION_FIELD = "Esclarecimento"
+
+
+def _ticket_in_progress(ticket: dict | None) -> bool:
+    return bool(ticket and ticket["status"] in ("OPEN", "CLOSING") and ticket.get("discord_channel_id"))
+
+
+def _clarification_text(ticket: dict | None) -> str | None:
+    if _ticket_in_progress(ticket):
+        return f"Em andamento, aberto por <@{ticket['requested_by_discord_user_id']}>"
+    if ticket and ticket["status"] == "CLOSED":
+        return f"Encerrado por <@{ticket['closed_by_discord_user_id']}>"
+    return None
+
+
 class PortariaDecisionView(discord.ui.View):
-    def __init__(self, submission_id: int, guild_id: int | None = None) -> None:
+    """Buttons of a pending form. While a ticket is open, only the ticket can move on."""
+
+    def __init__(
+        self,
+        submission_id: int,
+        guild_id: int | None = None,
+        *,
+        state: tuple[bool, dict | None] | None = None,
+    ) -> None:
         super().__init__(timeout=None)
         self.submission_id = submission_id
+
+        # Configuration read failures must never hide the two established
+        # Approve/Reject actions or break existing form messages.
+        clarification_enabled, ticket = state or (False, None)
+        if state is None and guild_id is not None:
+            try:
+                clarification_enabled = bool(
+                    ticket_settings(guild_id).get("clarification_tickets_enabled"))
+                ticket = form_ticket(submission_id, guild_id)
+            except Exception:
+                import logging
+                logging.getLogger(__name__).exception(
+                    "Portaria ticket configuration temporarily unavailable guild=%s", guild_id)
+        in_progress = _ticket_in_progress(ticket)
 
         approve_button = discord.ui.Button(
             label="Aprovar",
             style=discord.ButtonStyle.success,
             custom_id=f"{PORTARIA_APPROVE_PREFIX}{submission_id}",
+            disabled=in_progress,
         )
         reject_button = discord.ui.Button(
             label="Reprovar",
             style=discord.ButtonStyle.danger,
             custom_id=f"{PORTARIA_REJECT_PREFIX}{submission_id}",
+            disabled=in_progress,
         )
         approve_button.callback = self._handle_approve
         reject_button.callback = self._handle_reject
         self.add_item(approve_button)
         self.add_item(reject_button)
-        # Configuration read failures must never hide the two established
-        # Approve/Reject actions or break existing form messages.
-        clarification_enabled = False
-        if guild_id is not None:
-            try:
-                clarification_enabled = bool(
-                    ticket_settings(guild_id).get("clarification_tickets_enabled"))
-            except Exception:
-                import logging
-                logging.getLogger(__name__).exception(
-                    "Portaria ticket configuration temporarily unavailable guild=%s", guild_id)
-        if clarification_enabled:
+        if in_progress:
+            self.add_item(discord.ui.Button(
+                label="Abrir esclarecimento",
+                url=f"https://discord.com/channels/{guild_id}/{ticket['discord_channel_id']}",
+            ))
+            close_button = discord.ui.Button(
+                label="Encerrar esclarecimento",
+                style=discord.ButtonStyle.secondary,
+                custom_id=f"{PORTARIA_CLOSE_TICKET_PREFIX}{submission_id}",
+            )
+            close_button.callback = self._handle_close_ticket
+            self.add_item(close_button)
+        elif clarification_enabled:
             clarify_button = discord.ui.Button(
                 label="Solicitar esclarecimentos",
                 style=discord.ButtonStyle.primary,
@@ -88,6 +138,22 @@ class PortariaDecisionView(discord.ui.View):
             return
         await interaction.response.send_modal(
             PortariaClarificationReasonModal(self.submission_id))
+
+    async def _handle_close_ticket(self, interaction: discord.Interaction) -> None:
+        staff_roles = getStaffRoles(interaction.guild) if interaction.guild else []
+        member = interaction.user if isinstance(interaction.user, discord.Member) else None
+        if member is None or not any(role in member.roles for role in staff_roles):
+            await interaction.response.send_message(
+                "Apenas a Staff autorizada pode encerrar este atendimento.", ephemeral=True)
+            return
+        # Scoped by the guild of the click: another server never finds this form.
+        ticket = form_ticket(self.submission_id, interaction.guild.id)
+        if not _ticket_in_progress(ticket):
+            await interaction.response.send_message("Este atendimento já foi encerrado.", ephemeral=True)
+            await refresh_card(interaction.client, interaction.guild, self.submission_id)
+            return
+        await interaction.response.send_modal(
+            PortariaClarificationCloseModal(int(ticket["id"]), from_card=True))
 
     async def _handle_approve(self, interaction: discord.Interaction) -> None:
         await self._handle_decision(interaction, "approved")
@@ -1165,6 +1231,94 @@ def _build_portaria_decision_embeds(
     return embeds
 
 
+def _with_clarification_field(message: discord.Message, ticket: dict | None) -> list[discord.Embed] | None:
+    """Embeds with the ticket status, or None when the form already shows it."""
+    embeds = getattr(message, "embeds", None)
+    wanted = _clarification_text(ticket)
+    if not embeds or wanted is None:
+        return None
+    first = discord.Embed.from_dict(embeds[0].to_dict())
+    for index, field in enumerate(first.fields):
+        if field.name == CLARIFICATION_FIELD:
+            if field.value == wanted:
+                return None
+            first.set_field_at(index, name=CLARIFICATION_FIELD, value=wanted, inline=False)
+            return [first, *embeds[1:]]
+    if len(first.fields) >= 25:
+        return None
+    first.add_field(name=CLARIFICATION_FIELD, value=wanted, inline=False)
+    return [first, *embeds[1:]]
+
+
+def _buttons(items) -> set[tuple[str | None, bool]]:
+    return {(getattr(item, "custom_id", None) or getattr(item, "url", None),
+             bool(getattr(item, "disabled", False))) for item in items}
+
+
+async def _update_card(
+    bot: discord.Client, message: discord.Message, submission_id: int, guild_id: int,
+    state: tuple[bool, dict | None],
+) -> str | None:
+    """Make a pending form show its current state. Returns why it was left alone, if so."""
+    current = _buttons(
+        item for row in message.components for item in getattr(row, "children", ()))
+    ids = {custom_id for custom_id, _ in current}
+    # Do not overwrite unknown/legacy actions merely because this
+    # Discord message ID is persisted in an old database row.
+    if not {f"{PORTARIA_APPROVE_PREFIX}{submission_id}",
+            f"{PORTARIA_REJECT_PREFIX}{submission_id}"}.issubset(ids):
+        return f"available={sorted(str(x) for x in ids if x)}"
+    view = PortariaDecisionView(submission_id, guild_id=guild_id, state=state)
+    embeds = _with_clarification_field(message, state[1])
+    if embeds is None and _buttons(view.children) == current:
+        return None
+    if embeds is None:
+        await message.edit(view=view)
+    else:
+        await message.edit(embeds=embeds, view=view)
+    bot.add_view(view, message_id=message.id)
+    return None
+
+
+async def refresh_card(bot: discord.Client, guild: discord.Guild, submission_id: int) -> None:
+    """Update one form right after its ticket changed. The periodic sync covers failures."""
+    import logging
+    try:
+        form = get_form_submission(submission_id)
+        if (not form or form.get("status") != "pending" or not form.get("message_id")
+                or int(form.get("guild_id") or 0) != guild.id):
+            return
+        channel = guild.get_channel(int(form["channel_id"])) or await guild.fetch_channel(int(form["channel_id"]))
+        message = await channel.fetch_message(int(form["message_id"]))
+        enabled = bool(ticket_settings(guild.id).get("clarification_tickets_enabled"))
+        await _update_card(bot, message, submission_id, guild.id,
+                           (enabled, form_ticket(submission_id, guild.id)))
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "Portaria card refresh deferred guild=%s submission=%s", guild.id, submission_id, exc_info=True)
+
+
+async def refresh_applicant_cards(bot: discord.Client, guild: discord.Guild, applicant_id: int) -> None:
+    import logging
+    try:
+        forms = list_pending_forms(guild.id, applicant_id)
+    except Exception:
+        logging.getLogger(__name__).exception("Could not list Portaria forms to refresh guild=%s", guild.id)
+        return
+    for form in forms:
+        await refresh_card(bot, guild, int(form["id"]))
+
+
+async def _applicant_left(guild: discord.Guild, user_id: int) -> bool:
+    if guild.get_member(user_id) is not None:
+        return False
+    try:
+        await guild.fetch_member(user_id)
+        return False
+    except discord.NotFound:
+        return True
+
+
 async def sync_pending_portaria_clarification_buttons(
     bot: discord.Client, *, offset: int = 0, limit: int = 12,
     failure_cache: dict[tuple[int, int], str] | None = None,
@@ -1218,6 +1372,11 @@ async def sync_pending_portaria_clarification_buttons(
             if guild is None:
                 report_problem(form, "guild_unavailable")
                 continue
+            # Covers departures the Coddy missed while offline.
+            if form.get("user_id") and await _applicant_left(guild, int(form["user_id"])):
+                from core.portaria_departure import reject_departed_applicant
+                await reject_departed_applicant(bot, guild, int(form["user_id"]))
+                continue
             if not form.get("message_id") or not form.get("channel_id"):
                 report_problem(form, "missing_message_reference")
                 continue
@@ -1225,6 +1384,10 @@ async def sync_pending_portaria_clarification_buttons(
                 config_cache[guild_id] = bool(
                     ticket_settings(guild_id).get("clarification_tickets_enabled"))
             enabled = config_cache[guild_id]
+            ticket = form_ticket(key[1], guild_id)
+            if _ticket_in_progress(ticket) and guild.get_channel(int(ticket["discord_channel_id"])) is None:
+                await handle_deleted_channel(bot, guild, int(ticket["discord_channel_id"]))
+                ticket = form_ticket(key[1], guild_id)
             channel = guild.get_channel(int(form["channel_id"]))
             if channel is None:
                 channel = await guild.fetch_channel(int(form["channel_id"]))
@@ -1232,27 +1395,10 @@ async def sync_pending_portaria_clarification_buttons(
                 report_problem(form, "not_a_text_channel")
                 continue
             message = await channel.fetch_message(int(form["message_id"]))
-            ids = {
-                getattr(item, "custom_id", None)
-                for row in message.components
-                for item in getattr(row, "children", ())
-            }
-            submission_id = int(form["id"])
-            # Do not overwrite unknown/legacy actions merely because this
-            # Discord message ID is persisted in an old database row.
-            expected = {
-                f"{PORTARIA_APPROVE_PREFIX}{submission_id}",
-                f"{PORTARIA_REJECT_PREFIX}{submission_id}",
-            }
-            if not expected.issubset(ids):
-                report_problem(form, "unrecognized_buttons",
-                               f"available={sorted(str(x) for x in ids if x)}")
+            skipped = await _update_card(bot, message, key[1], guild_id, (enabled, ticket))
+            if skipped:
+                report_problem(form, "unrecognized_buttons", skipped)
                 continue
-            has_button = f"portaria_clarification_open:{submission_id}" in ids
-            if has_button != enabled:
-                view = PortariaDecisionView(submission_id, guild_id=guild_id)
-                await message.edit(view=view)
-                bot.add_view(view, message_id=message.id)
             if failure_cache is not None:
                 failure_cache.pop(key, None)
         except discord.HTTPException as exc:
