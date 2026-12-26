@@ -207,3 +207,61 @@ def test_invite_lookup_errors_propagate_so_nobody_is_punished_by_our_failure():
 def test_reason_text():
     text = antispam.reason_text("FLOOD", SimpleNamespace(name="geral"), 6, 20, 1)
     assert text == "Anti-spam: muitas mensagens em pouco tempo em #geral; 6 mensagem(ns) apagada(s); 2ª ocorrência em 24 h"
+
+
+class _Cursor:
+    """Minimal in-memory stand-in for the two anti-spam tables."""
+
+    def __init__(self, configured=True, roles=()):
+        self.configured, self.roles, self.log, self.rows = configured, list(roles), [], []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params):
+        self.log.append(" ".join(sql.split()))
+        if sql.startswith("SELECT id"):
+            self.rows = [{"id": 7}] if self.configured else []
+        elif sql.startswith("SELECT value"):
+            self.rows = [{"value": value} for value in self.roles]
+        elif sql.startswith("DELETE"):
+            assert params[0] == 7
+            self.roles.remove(params[1])
+        elif sql.startswith("INSERT"):
+            assert params[0] == 7
+            self.roles.append(params[1])
+        else:
+            self.rows = []
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+    def fetchall(self):
+        return self.rows
+
+
+def test_role_exemption_is_changed_under_the_same_lock_as_the_site(monkeypatch):
+    cursor = _Cursor(roles=["11"])
+    monkeypatch.setattr(antispam, "_connection", lambda: cursor)
+    assert antispam.exempt_role_ids(GUILD) == {11}
+    cursor.log.clear()
+    antispam.set_role_exemption(GUILD, 22, True)
+    antispam.set_role_exemption(GUILD, 22, True)
+    assert cursor.roles == ["11", "22"]
+    assert "FROM community_discord" in cursor.log[0] and cursor.log[0].endswith("FOR UPDATE")
+    antispam.set_role_exemption(GUILD, 11, False)
+    assert cursor.roles == ["22"]
+
+
+def test_role_exemption_respects_the_limit_and_never_creates_settings(monkeypatch):
+    full = _Cursor(roles=[str(n) for n in range(50)])
+    monkeypatch.setattr(antispam, "_connection", lambda: full)
+    with pytest.raises(antispam.ExemptionLimitError):
+        antispam.set_role_exemption(GUILD, 99, True)
+    monkeypatch.setattr(antispam, "_connection", lambda: _Cursor(configured=False))
+    assert antispam.exempt_role_ids(GUILD) is None
+    with pytest.raises(LookupError):
+        antispam.set_role_exemption(GUILD, 99, True)

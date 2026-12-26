@@ -3,7 +3,8 @@
 The site (API) stores the settings; Coddy reads them with a short cache, keeps a small
 in-memory window per member (message ids and a hash, never the text), deletes the spam,
 applies a Discord timeout and records an incident. Incidents of the last 24 h double the
-timeout when escalation is on. Nothing here changes settings.
+timeout when escalation is on. The only setting changed here is a role exemption, when
+the site asks to clone a role.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ COOLDOWN = 15.0
 MAX_TRACKED = 60
 MAX_TIMEOUT = 40320  # Discord limit: 28 days.
 ESCALATION_WINDOW_HOURS = 24
+MAX_ROLE_EXEMPTIONS = 50  # Same limit the site enforces.
 KIND_LABELS = {
     "FLOOD": "muitas mensagens em pouco tempo",
     "REPEAT": "a mesma mensagem repetida",
@@ -124,6 +126,48 @@ def load_settings(guild_id: int) -> Settings | None:
         cursor.execute("SELECT kind, value FROM discord_antispam_exemptions WHERE settings_id = %s", (row["id"],))
         exemptions = cursor.fetchall() or []
     return settings_from_row(row, exemptions, _staff_roles(guild_id))
+
+
+def exempt_role_ids(guild_id: int) -> set[int] | None:
+    """Exempt roles even while the module is off, or None when it was never configured."""
+
+    with _connection() as cursor:
+        cursor.execute("SELECT id FROM discord_antispam_settings WHERE guild_id = %s", (guild_id,))
+        row = cursor.fetchone()
+        if not row:
+            return None
+        cursor.execute(
+            "SELECT value FROM discord_antispam_exemptions WHERE settings_id = %s AND kind = 'ROLE'", (row["id"],))
+        return {int(item["value"]) for item in cursor.fetchall() or []}
+
+
+class ExemptionLimitError(Exception):
+    pass
+
+
+def set_role_exemption(guild_id: int, role_id: int, exempt: bool) -> None:
+    with _connection() as cursor:
+        # The site rewrites the whole list under this same lock.
+        cursor.execute("SELECT guild_id FROM community_discord WHERE guild_id = %s FOR UPDATE", (guild_id,))
+        cursor.fetchall()
+        cursor.execute("SELECT id FROM discord_antispam_settings WHERE guild_id = %s", (guild_id,))
+        row = cursor.fetchone()
+        if not row:
+            raise LookupError("antispam_not_configured")
+        key = (row["id"], str(role_id))
+        if not exempt:
+            cursor.execute(
+                "DELETE FROM discord_antispam_exemptions WHERE settings_id = %s AND kind = 'ROLE' AND value = %s", key)
+            return
+        cursor.execute(
+            "SELECT value FROM discord_antispam_exemptions WHERE settings_id = %s AND kind = 'ROLE'", (row["id"],))
+        current = {str(item["value"]) for item in cursor.fetchall() or []}
+        if str(role_id) in current:
+            return
+        if len(current) >= MAX_ROLE_EXEMPTIONS:
+            raise ExemptionLimitError
+        cursor.execute(
+            "INSERT INTO discord_antispam_exemptions (settings_id, kind, value) VALUES (%s, 'ROLE', %s)", key)
 
 
 class SettingsCache:

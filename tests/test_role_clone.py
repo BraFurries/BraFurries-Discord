@@ -6,12 +6,22 @@ from unittest.mock import AsyncMock, Mock
 import discord
 import pytest
 
+from core import antispam
 from core.bulk_role_assignment import BulkRolePreviewError
 from core.role_clone import apply_role_clone, build_role_clone_plan, role_clone_preview
 from core.role_tool_runtime import RoleToolRuntime
 
 SOURCE, TARGET, NEW = 55, 66, 700
 UNKNOWN_BIT = 1 << 60  # A permission this discord.py version has never heard of.
+
+
+@pytest.fixture(autouse=True)
+def exemptions(monkeypatch):
+    """Anti-spam never configured by default; tests replace the set when they need it."""
+    state = {"roles": None, "writes": []}
+    monkeypatch.setattr(antispam, "exempt_role_ids", lambda guild_id: state["roles"])
+    monkeypatch.setattr(antispam, "set_role_exemption", lambda *args: state["writes"].append(args))
+    return state
 
 
 class FakeRole:
@@ -217,4 +227,46 @@ def test_worker_refuses_a_stale_preview_without_touching_discord():
         await runtime._run(guild, {**job, "preview_fingerprint": plan["fingerprint"]})
         assert runtime._complete.await_args.args[1] == "SUCCEEDED"
         assert runtime._complete.await_args.kwargs["result"] == {"created": False, "issues": []}
+    asyncio.run(scenario())
+
+
+def test_antispam_exemption_follows_the_source_in_both_directions(exemptions):
+    async def scenario():
+        guild, *_ = fixture()
+        exemptions["roles"] = {SOURCE}
+        plan = await build_role_clone_plan(guild, 101, SOURCE, None)
+        preview = role_clone_preview(guild, plan)
+        assert preview["antispam"] == "SET" and preview["steps"] == 5
+        result, _ = await clone(guild, None)
+        assert exemptions["writes"] == [(777, NEW, True)]
+        assert result["done"] == result["total"] == 5
+
+        exemptions["roles"] = {TARGET}
+        assert role_clone_preview(
+            guild, await build_role_clone_plan(guild, 101, SOURCE, TARGET))["antispam"] == "REMOVE"
+        await clone(guild, TARGET)
+        assert exemptions["writes"][-1] == (777, TARGET, False)
+
+        # Already equal, or never configured: nothing to do and nothing is created.
+        exemptions["writes"].clear()
+        for roles in (None, set(), {SOURCE, TARGET}):
+            exemptions["roles"] = roles
+            await clone(guild, TARGET)
+        assert exemptions["writes"] == []
+    asyncio.run(scenario())
+
+
+def test_antispam_failure_is_reported_and_the_role_is_still_copied(exemptions, monkeypatch):
+    async def scenario():
+        guild, _, calls = fixture()
+        exemptions["roles"] = {SOURCE} | set(range(1, 50))
+        plan = await build_role_clone_plan(guild, 101, SOURCE, TARGET)
+        assert plan["antispam"] is None
+        assert {"kind": "ANTISPAM", "name": "", "reason": "ANTISPAM_LIMIT"} in plan["issues"]
+
+        exemptions["roles"] = {SOURCE}
+        monkeypatch.setattr(antispam, "set_role_exemption", Mock(side_effect=RuntimeError("banco fora")))
+        result, _ = await clone(guild, TARGET)
+        assert result["issues"] == [{"kind": "ANTISPAM", "name": "", "reason": "NOT_SAVED"}]
+        assert calls[-1][0] == "settings"
     asyncio.run(scenario())
