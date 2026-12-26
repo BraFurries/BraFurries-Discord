@@ -1,21 +1,26 @@
-"""Copy one Discord role onto another: settings, channel overwrites and AutoMod.
+"""Copy one Discord role onto another: settings, channel overwrites, AutoMod and anti-spam.
 
-The clone mirrors the source: an overwrite or AutoMod exemption that only the
+The clone mirrors the source: an overwrite or exemption that only the
 destination has is removed. An existing destination keeps its name, position and
 members. Raw permission bits are used throughout, because discord.py drops the
 permissions it does not know yet.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
+import logging
 from hashlib import sha256
 from typing import Any, Awaitable, Callable
 
 import discord
 from discord.http import Route
 
+from core import antispam
 from core.bulk_role_assignment import BulkRolePreviewError, _require_bulk_role_access
+
+logger = logging.getLogger(__name__)
 
 MAX_GUILD_ROLES = 250
 MAX_AUTOMOD_EXEMPT_ROLES = 20
@@ -125,6 +130,15 @@ async def build_role_clone_plan(
     else:
         issues.append({"kind": "AUTOMOD", "name": "", "reason": "MISSING_PERMISSION"})
 
+    # Coddy's own anti-spam: None means there is nothing to change.
+    antispam_exempt = None
+    exempt_roles = await asyncio.to_thread(antispam.exempt_role_ids, guild.id)
+    if exempt_roles is not None and (source.id in exempt_roles) != (target_id in exempt_roles):
+        antispam_exempt = source.id in exempt_roles
+        if antispam_exempt and len(exempt_roles) >= antispam.MAX_ROLE_EXEMPTIONS:
+            antispam_exempt = None
+            issues.append({"kind": "ANTISPAM", "name": "", "reason": "ANTISPAM_LIMIT"})
+
     blockers = []
     missing = int(settings["permissions"]) & ~guild.me.guild_permissions.value
     missing_names: list[str] = []
@@ -137,14 +151,19 @@ async def build_role_clone_plan(
     snapshot = {
         "guild": guild.id, "source": source.id, "target": target_id, "settings": settings,
         "targetSettings": None if target is None else _role_settings(raw_roles[target.id]),
-        "channels": channels, "rules": rules, "issues": issues, "blockers": blockers,
+        "channels": channels, "rules": rules, "antispam": antispam_exempt,
+        "issues": issues, "blockers": blockers,
     }
     return {
         "source": source, "target": target, "settings": settings,
-        "channels": channels, "rules": rules, "issues": issues,
+        "channels": channels, "rules": rules, "antispam": antispam_exempt, "issues": issues,
         "blockers": blockers, "missingPermissions": missing_names,
         "fingerprint": sha256(json.dumps(snapshot, sort_keys=True).encode("utf-8")).hexdigest(),
     }
+
+
+def _step_count(plan: dict[str, Any]) -> int:
+    return len(plan["channels"]) + len(plan["rules"]) + (plan["antispam"] is not None) + 1
 
 
 def role_clone_preview(guild: discord.Guild, plan: dict[str, Any]) -> dict[str, Any]:
@@ -167,10 +186,11 @@ def role_clone_preview(guild: discord.Guild, plan: dict[str, Any]) -> dict[str, 
             {"name": rule["name"], "action": "SET" if rule["exempt"] else "REMOVE"}
             for rule in plan["rules"]
         ],
+        "antispam": {None: None, True: "SET", False: "REMOVE"}[plan["antispam"]],
         "issues": plan["issues"],
         "blockers": plan["blockers"],
         "missingPermissions": plan["missingPermissions"],
-        "steps": len(plan["channels"]) + len(plan["rules"]) + 1,
+        "steps": _step_count(plan),
         "fingerprint": plan["fingerprint"],
     }
 
@@ -245,7 +265,7 @@ async def apply_role_clone(
 
     issues = list(plan["issues"])
     done = failed = 0
-    total = len(plan["channels"]) + len(plan["rules"]) + 1
+    total = _step_count(plan)
 
     async def step(kind: str, name: str, action: Awaitable[Any]) -> bool:
         nonlocal failed
@@ -280,6 +300,19 @@ async def apply_role_clone(
             await http.edit_auto_moderation_rule(guild.id, rule["id"], reason=reason, exempt_roles=exempt)
 
         done += await step("AUTOMOD", rule["name"], edit_rule())
+        await on_progress(done, failed, total)
+
+    if plan["antispam"] is not None:
+        check_access()
+        try:
+            await asyncio.to_thread(antispam.set_role_exemption, guild.id, target_id, plan["antispam"])
+            done += 1
+        except Exception as exc:  # A database problem here must not stop the rest of the copy.
+            limit = isinstance(exc, antispam.ExemptionLimitError)
+            if not limit:
+                logger.exception("Role clone: anti-spam exemption was not saved for guild %s", guild.id)
+            failed += 1
+            issues.append({"kind": "ANTISPAM", "name": "", "reason": "ANTISPAM_LIMIT" if limit else "NOT_SAVED"})
         await on_progress(done, failed, total)
 
     check_access()
