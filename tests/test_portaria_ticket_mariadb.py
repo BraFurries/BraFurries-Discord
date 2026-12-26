@@ -30,7 +30,7 @@ def db():
 
 @pytest.fixture
 def form(db):
-    flow = db("INSERT INTO form_flows (name, type) VALUES ('Portaria', 'portaria')")
+    flow = db("INSERT INTO form_flows (name, type, target_channel_id) VALUES ('Portaria', 'portaria', 99)")
 
     def create(guild=GUILD):
         return db("INSERT INTO form_submissions (flow_id, user_id, guild_id, channel_id, message_id) "
